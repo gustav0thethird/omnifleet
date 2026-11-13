@@ -40,6 +40,15 @@ app.kubernetes.io/part-of: omnifleet
   {{- if not .Values.board.actAs -}}
     {{- fail "board: set board.actAs, the identity (email) the board uses in Omnigent" -}}
   {{- end -}}
+  {{- if not (has .Values.board.rootToken.mode (list "generate" "externalSecret" "existing")) -}}
+    {{- fail "board: rootToken.mode must be generate, externalSecret or existing" -}}
+  {{- end -}}
+  {{- if not (has .Values.board.defaultHarness (list "claude" "opencode")) -}}
+    {{- fail "board: defaultHarness must be claude or opencode" -}}
+  {{- end -}}
+  {{- if and (eq .Values.board.defaultHarness "opencode") (not .Values.credentials.existingSecret) (not (and .Values.credentials.litellm.baseUrl .Values.credentials.litellm.apiKey .Values.credentials.litellm.model)) -}}
+    {{- fail "board: defaultHarness=opencode needs credentials.litellm.baseUrl, apiKey and model" -}}
+  {{- end -}}
 {{- end -}}
 {{- if and (eq .Values.omnigent.auth.mode "oidc") (not .Values.omnigent.auth.oidc.issuer) -}}
   {{- fail "omnigent.auth.oidc.issuer is required when omnigent.auth.mode=oidc" -}}

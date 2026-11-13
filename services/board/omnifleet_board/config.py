@@ -17,6 +17,10 @@ class Config:
         self.port = _int(e, "BOARD_PORT", 8080)
         self.poll_seconds = _int(e, "BOARD_POLL_SECONDS", 60)
         self.admin_token = e.get("BOARD_ADMIN_TOKEN", "").strip()
+        # With no BOARD_ADMIN_TOKEN, the board seeds its root token into this Secret on first start
+        # (board.rootToken.mode=generate) and reads it back on every later start.
+        self.root_token_secret = e.get("BOARD_ROOT_TOKEN_SECRET", "").strip()
+        self.ui = e.get("BOARD_UI", "1") == "1"
         self.omnigent_url = e.get("OMNIGENT_URL", "http://omnigent")
         self.act_as = e.get("OMNIGENT_ACT_AS", "").strip()
         self.auth_mode = e.get("OMNIGENT_AUTH_MODE", "header")
@@ -31,6 +35,10 @@ class Config:
         self.repo_allow = e.get("BOARD_REPO_ALLOW", "")
         self.repo_deny = e.get("BOARD_REPO_DENY", "")
         self.branch_prefix = e.get("BOARD_BRANCH_PREFIX", "feature/")
+        # Harness for tickets that do not name one, and the LiteLLM model opencode runs with
+        # (the runner image's opencode.json declares it from the same value).
+        self.default_harness = e.get("BOARD_DEFAULT_HARNESS", "claude").strip() or "claude"
+        self.opencode_model = e.get("BOARD_OPENCODE_MODEL", "").strip()
         self.review_enabled = e.get("BOARD_REVIEW_ENABLED", "1") == "1"
         self.review_format = e.get("BOARD_REVIEW_FORMAT", "anthropic")
         self.review_base_url = e.get("BOARD_REVIEW_BASE_URL", "").strip()

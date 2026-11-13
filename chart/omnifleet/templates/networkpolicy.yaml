@@ -72,9 +72,13 @@ spec:
   ingress:
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw } }
-        {{- if .Values.ingress.enabled }}
+        {{- if or .Values.ingress.enabled .Values.apiIngress.enabled }}
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.ingress.controller.namespace }} } }
           podSelector: { matchLabels: {{ toJson .Values.ingress.controller.podLabels }} }
+        {{- end }}
+        {{- range .Values.board.apiClients }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .namespace }} } }
+          podSelector: { matchLabels: {{ toJson .podLabels }} }
         {{- end }}
       ports: [{ port: 8080, protocol: TCP }]
 {{- end }}

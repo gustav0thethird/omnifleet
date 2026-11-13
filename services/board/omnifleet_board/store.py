@@ -10,6 +10,7 @@ import uuid
 STATUSES = ("backlog", "todo", "in_progress", "in_review", "done", "cancelled")
 TYPES = ("epic", "story", "task", "bug")
 PRIORITIES = ("highest", "high", "medium", "low", "lowest")
+HARNESSES = ("claude", "opencode")  # empty/None: the board default (BOARD_DEFAULT_HARNESS)
 # Allowed moves. Reopening (done -> todo) and cancelling are always possible.
 FLOW = {
     "backlog": ("todo", "in_progress", "cancelled"),
@@ -120,6 +121,8 @@ class Store:
         prio = f.get("priority", "medium")
         if prio not in PRIORITIES:
             raise ValueError(f"priority must be one of {', '.join(PRIORITIES)}")
+        if f.get("harness") and f["harness"] not in HARNESSES:
+            raise ValueError(f"harness must be one of {', '.join(HARNESSES)} (or empty for the default)")
         status = f.get("status", "backlog")
         if status not in STATUSES:
             raise ValueError("unknown status")
@@ -190,6 +193,8 @@ class Store:
                 raise ValueError("unknown type")
             if k == "priority" and v not in PRIORITIES:
                 raise ValueError("unknown priority")
+            if k == "harness" and v and v not in HARNESSES:
+                raise ValueError(f"harness must be one of {', '.join(HARNESSES)} (or empty for the default)")
             if i[k] != v:
                 self.run(
                     "INSERT INTO history(issue_id,actor,field,old,new,at) VALUES(?,?,?,?,?,?)",

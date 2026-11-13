@@ -2,6 +2,12 @@
 # chart render matrix, Kyverno policy tests, attribution and site-content checks, and a full install
 # on a fresh kind cluster. On main the board and runner images go to ghcr.io tagged with the commit;
 # releases are cut by release.yml. Bump the ci-templates tag in every `uses:` line together.
+#
+# Jobs run in stages, each waiting for the one before:
+#   1 lint         quality, pr-description
+#   2 test         unit-tests, chart-validate, kyverno-policies, checks
+#   3 integration  kind-install
+#   4 publish      images (main only)
 name: ci
 
 on:
@@ -41,6 +47,7 @@ jobs:
           one-of: "Change type,Components"
 
   unit-tests:
+    needs: [quality]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +57,7 @@ jobs:
       - run: python3 -m unittest discover -s tests -v
 
   chart-validate:
+    needs: [quality]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +67,7 @@ jobs:
       - run: ci/render-matrix.sh
 
   kyverno-policies:
+    needs: [quality]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +80,7 @@ jobs:
       - run: ci/policy-test.sh
 
   checks:
+    needs: [quality]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +94,7 @@ jobs:
   kind-install:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    needs: [unit-tests, chart-validate]
+    needs: [unit-tests, chart-validate, kyverno-policies, checks]
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -95,7 +105,7 @@ jobs:
 
   images:
     if: github.event_name == 'push'
-    needs: [quality, unit-tests, checks]
+    needs: [kind-install]
     permissions:
       contents: read
       packages: write

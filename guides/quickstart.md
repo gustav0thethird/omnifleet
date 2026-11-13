@@ -58,7 +58,7 @@ board and database are ready.
 
 ```bash
 kubectl -n factory port-forward svc/factory-board 8081:80 &
-kubectl -n factory get secret factory-board -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
+kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
 ```
 
 Open <http://localhost:8081>, click **Set token**, paste the token.

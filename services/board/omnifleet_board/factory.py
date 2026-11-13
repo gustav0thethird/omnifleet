@@ -21,7 +21,7 @@ import time
 from . import automerge, deploycheck
 from .httpclient import HttpError, request_json
 from .review import review as ai_review
-from .store import now_ms
+from .store import HARNESSES, now_ms
 
 INFRA_RE = re.compile(r"did not create a child pod|sandbox|ECONNREFUSED|ENOTFOUND|connection refused|timed? ?out|aborted|: (50\d|429|0) ", re.I)
 PENDING_CI = ("pending", "running", "created", "waiting_for_resource", "preparing")
@@ -67,6 +67,8 @@ class Factory:
             "git": self.git.healthy(),
             "review_model": bool(self.cfg.review_enabled and self.cfg.review_model and self.cfg.review_api_key),
             "automerge": self.cfg.automerge,
+            "default_harness": self.cfg.default_harness,
+            "opencode": bool(self.cfg.opencode_model),
             "runs": runs,
         }
 
@@ -90,7 +92,10 @@ class Factory:
             last = self.s.one("SELECT * FROM runs WHERE issue_id=? ORDER BY attempt DESC LIMIT 1", (i["id"],))
             attempt = (last["attempt"] if last else 0) + 1
             branch = i["branch"] or f"{self.cfg.branch_prefix}{i['key'].lower()}-{slug(i['title'])}"
-            harness = i["harness"] if i["harness"] in ("claude", "opencode") else "claude"
+            harness = i["harness"] if i["harness"] in HARNESSES else self.cfg.default_harness
+            if harness == "opencode" and not self.cfg.opencode_model:
+                skipped.append(f"{i['key']} (opencode needs a model: set credentials.litellm.model)")
+                continue
             try:
                 self.s.run(
                     "INSERT INTO runs(id,issue_id,attempt,repo,branch,harness,status,feedback,not_before,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,?)",
@@ -223,7 +228,9 @@ Follow the house rules in /etc/claude-code/CLAUDE.md. Run the repo's checks, the
             pass
         try:
             agent = self.omni.agent_for(r["harness"])
-            created = self.omni.create_task(f"factory:{r['id']}", self.task_prompt(i, r, token), agent, self.cfg.max_cost_usd, r["harness"])
+            # opencode runs pin the LiteLLM model; Claude Code uses its own default (or ANTHROPIC_MODEL).
+            model = f"litellm/{self.cfg.opencode_model}" if r["harness"] == "opencode" and self.cfg.opencode_model else None
+            created = self.omni.create_task(f"factory:{r['id']}", self.task_prompt(i, r, token), agent, self.cfg.max_cost_usd, r["harness"], model)
             self.s.set_run(r["id"], status="running", omnigent_task=created["id"])
             self.omni.run_task(created["id"])
             self.s.update_issue(i["id"], {"status": "in_progress", "assignee": f"{r['harness']} agent", "blocked": False}, "factory", force=True)

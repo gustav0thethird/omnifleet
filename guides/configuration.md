@@ -14,9 +14,15 @@ normally touch:
 | `board.git.web`, `board.git.token`, `board.git.provider` | your Git server, the board's token, `gitlab` or `github` |
 | `board.repoAllow` | comma-separated globs of repositories the factory may change (`group/**`). Empty allows nothing |
 | `board.review.model` | model that reviews merge requests (when `board.review.enabled`) |
+| `credentials.litellm.model` | only for opencode: the LiteLLM model alias it runs with (declared in the runner's `opencode.json` and pinned per run) |
 
 Or bring your own Secrets: `credentials.existingSecret` (runner namespace), `board.existingSecret`
-(`BOARD_ADMIN_TOKEN`, `BOARD_GIT_TOKEN`, `BOARD_REVIEW_API_KEY`), `omnigent.auth.oidc.existingSecret`.
+(`BOARD_GIT_TOKEN`, `BOARD_REVIEW_API_KEY`, `BOARD_NOTIFY_WEBHOOK`), `omnigent.auth.oidc.existingSecret`.
+
+The board's root token is set by `board.rootToken.mode`: `generate` (the board seeds Secret
+`factory-board-root` on first start), `externalSecret` (ESO generates it), or `existing` (your Secret).
+`generatedSecrets: externalSecret` makes ESO generate the Postgres password and the cookie and session
+secrets too; use it with Argo CD, where Helm's `lookup` is unavailable.
 
 ## Common options
 
@@ -45,11 +51,14 @@ Or bring your own Secrets: `credentials.existingSecret` (runner namespace), `boa
 | `board.notify.webhook` | Slack/Teams-style incoming webhook; receives `{"text": "..."}` when a ticket needs a person (secret) |
 | `board.postMergeIgnoreJobs` | default-branch jobs whose failure says nothing about the merged code (documentation, mirror jobs) |
 | `board.branchPrefix` | prefix of the branches agents create (default `feature/`) |
+| `board.defaultHarness` | `claude` (default) or `opencode`: the agent for tickets that do not choose; a ticket's `harness` wins |
 | `board.extraEnv` | any other `BOARD_*` / `OMNIGENT_*` variable (see `services/board/omnifleet_board/config.py`) |
 
 ## API
 
-All under `/api`, `Authorization: Bearer <BOARD_ADMIN_TOKEN>`:
+All under `/api`, `Authorization: Bearer <root token>`. `board.ui.enabled: false` serves the API only;
+`apiIngress.*` exposes `/api` on its own host without SSO; `board.apiClients` admits in-cluster callers.
+`POST /api/tasks` creates a ticket and queues its run in one call, `GET /api/tasks/KEY` follows it.
 
 ```
 GET  /api/status                       POST /api/issues        {title, repo, description, acceptance, type, priority, labels, project}

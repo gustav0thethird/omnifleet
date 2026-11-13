@@ -7,7 +7,10 @@
   GET  /api/issues[?status=&project=]   POST /api/issues
   GET  /api/issues/KEY               PATCH /api/issues/KEY        POST /api/issues/KEY/comments
   POST /api/issues/KEY/build         queue a factory run (body: {"feedback": "..."} to ask for changes)
-The UI is served at / and /factory/ (behind an ingress path prefix); it asks for the admin token once.
+  POST /api/tasks                    create a ticket and queue its run in one call (API-only use)
+  GET  /api/tasks/KEY                compact progress of that work: status, MR, runs
+The UI is served at / and /factory/ (behind an ingress path prefix) unless BOARD_UI=0; it asks for
+the root token once.
 """
 
 import hmac
@@ -18,6 +21,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
+from . import roottoken
 from .config import Config
 from .deploycheck import Kube
 from .factory import Factory
@@ -27,6 +31,16 @@ from .store import Store
 
 PREFIX = "/factory"
 MAX_BODY = 256 * 1024
+
+
+def task_view(s, i):
+    """The parts of a ticket an API caller needs to follow its work."""
+    runs = [
+        {k: r[k] for k in ("attempt", "status", "harness", "branch", "review_verdict", "error", "started_at", "updated_at") if k in r}
+        for r in s.runs_for(i["id"])
+    ]
+    keys = ("key", "title", "repo", "status", "blocked", "harness", "branch", "mr_url", "resolution", "merge_sha", "post_merge")
+    return {**{k: i.get(k) for k in keys}, "runs": runs}
 
 
 def make_handler(f, cfg):
@@ -96,6 +110,8 @@ def make_handler(f, cfg):
             if method == "GET" and path == "/healthz":
                 return self._send(200, {"ok": True})
             if method == "GET" and path in ("/", "/index.html"):
+                if not cfg.ui:
+                    return self._send(404, {"error": "the UI is disabled (board.ui.enabled=false); use the API under /api"})
                 return self._send(200, resources.files("omnifleet_board").joinpath("ui.html").read_text(), "text/html")
             if method == "POST" and path == "/api/agent":
                 tok = self._bearer()
@@ -108,6 +124,21 @@ def make_handler(f, cfg):
             seg = [x for x in path.split("/") if x]
             if seg[:2] == ["api", "status"] and method == "GET":
                 return self._send(200, f.health())
+            if seg[:2] == ["api", "tasks"]:
+                if len(seg) == 2 and method == "POST":
+                    b = self._body()
+                    if not b.get("repo"):
+                        return self._send(400, {"error": "repo is required"})
+                    if not f.allow_repo(b["repo"]):
+                        return self._send(400, {"error": f"repo {b['repo']} is not allowed (board.repoAllow / repoDeny)"})
+                    i = s.create_issue({k: v for k, v in b.items() if k != "feedback"}, "api")
+                    r = f.build_issues([i["key"]], "api", b.get("feedback"))
+                    return self._send(201, {"key": i["key"], "queued": i["key"] in r["queued"], "skipped": r["skipped"], "task": task_view(s, i)})
+                i = s.get_issue(seg[2]) if len(seg) == 3 else None
+                if not i:
+                    return self._send(404, {"error": "no such task"})
+                if method == "GET":
+                    return self._send(200, task_view(s, i))
             if seg[:2] == ["api", "issues"]:
                 if len(seg) == 2 and method == "GET":
                     q = self._query()
@@ -175,12 +206,14 @@ def make_handler(f, cfg):
 
 def build(env=None):
     cfg = Config(env)
+    kube = Kube() if os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else None
+    if not cfg.admin_token and cfg.root_token_secret and kube:
+        cfg.admin_token = roottoken.seed(kube, roottoken.namespace(), cfg.root_token_secret)
     if not cfg.admin_token:
-        sys.exit("BOARD_ADMIN_TOKEN is not set")
+        sys.exit("no root token: set BOARD_ADMIN_TOKEN, or BOARD_ROOT_TOKEN_SECRET to have one generated in-cluster")
     store = Store(cfg.db)
     omni = Omnigent(cfg.omnigent_url, cfg.act_as, cfg.auth_mode, cfg.auth_header, cfg.session_secret)
     git = make_provider(cfg.git_provider, cfg.git_web, cfg.git_token, cfg.git_api)
-    kube = Kube() if os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else None
     return cfg, Factory(store, cfg, omni, git, kube)
 
 

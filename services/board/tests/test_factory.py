@@ -23,6 +23,51 @@ def token_of(f, run_id):
     return re.search(r"Bearer (\S+?)'", f.omni.tasks[f.s.get_run(run_id)["omnigent_task"]]["prompt"]).group(1)
 
 
+class Harnesses(unittest.TestCase):
+    def started_task(self, f, i):
+        f.reconcile()
+        return f.omni.tasks[f.s.runs_for(i["id"])[0]["omnigent_task"]]
+
+    def test_claude_by_default_with_no_model_pin(self):
+        f = make()
+        i = ticket(f)
+        f.build_issues([i["key"]])
+        t = self.started_task(f, i)
+        self.assertEqual((t["agent"], t["model"]), ("agent-claude", None))
+
+    def test_opencode_pins_the_litellm_model(self):
+        f = make(BOARD_OPENCODE_MODEL="my-coder-model")
+        i = ticket(f, harness="opencode")
+        f.build_issues([i["key"]])
+        t = self.started_task(f, i)
+        self.assertEqual((t["agent"], t["model"]), ("agent-opencode", "litellm/my-coder-model"))
+
+    def test_board_default_harness_applies_to_tickets_without_one(self):
+        f = make(BOARD_DEFAULT_HARNESS="opencode", BOARD_OPENCODE_MODEL="m")
+        i = ticket(f)
+        f.build_issues([i["key"]])
+        self.assertEqual(self.started_task(f, i)["agent"], "agent-opencode")
+        j = ticket(f, harness="claude", repo="team/other")  # perRepo=1: a second repository
+        f.build_issues([j["key"]])
+        self.assertEqual(self.started_task(f, j)["agent"], "agent-claude")
+
+    def test_opencode_without_a_model_is_refused_not_started(self):
+        f = make()
+        i = ticket(f, harness="opencode")
+        r = f.build_issues([i["key"]])
+        self.assertEqual(r["queued"], [])
+        self.assertIn("credentials.litellm.model", r["skipped"][0])
+
+    def test_unknown_harness_is_rejected(self):
+        f = make()
+        with self.assertRaises(ValueError):
+            ticket(f, harness="codex")
+        i = ticket(f)
+        with self.assertRaises(ValueError):
+            f.s.update_issue(i["id"], {"harness": "codex"}, "admin")
+        self.assertEqual(f.s.update_issue(i["id"], {"harness": None}, "admin")["harness"], None)
+
+
 class Lifecycle(unittest.TestCase):
     def test_happy_path_to_done(self):
         f = make()
