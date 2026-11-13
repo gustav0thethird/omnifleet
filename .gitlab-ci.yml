@@ -1,10 +1,17 @@
-# Standardised yditj CI (yditj/ci-templates): AI documentation (multi-page MkDocs in docs/ + the
-# Backstage catalog, self-merging), FF-only mirror of branches and tags to GitHub, and code quality.
-# Tests, images and the chart run on GitHub Actions (.github/workflows/).
+# Standardised yditj CI (yditj/ci-templates v1.0.0): MR description check, code quality, AI
+# documentation (multi-page MkDocs in docs/ + the Backstage catalog, self-merging), FF-only mirror
+# of branches and tags to GitHub, and title-driven releases ([release:patch|minor|major] in the MR
+# title; needs RELEASE_TOKEN). Tests, images and the chart run on GitHub Actions (.github/workflows/).
 include:
   - project: yditj/ci-templates
-    file: ai-docs.yml
-  - project: yditj/ci-templates
-    file: mirror.yml
-  - project: yditj/ci-templates
-    file: quality.yml
+    ref: v1.0.0
+    file:
+      - gitlab/mr-checks.yml
+      - gitlab/quality.yml
+      - gitlab/ai-docs.yml
+      - gitlab/mirror.yml
+      - gitlab/release.yml
+
+# Fetch the templates' scripts from the same tag the includes are pinned to.
+variables:
+  CI_TEMPLATES_REF: v1.0.0
