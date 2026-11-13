@@ -20,8 +20,16 @@ render policies --set policies.kyverno.enabled=true
 render external-db --set postgres.external.enabled=true --set postgres.external.existingSecret=my-db
 render deploy-checks --set 'board.deployChecks.readNamespaces={app}' --set board.deployChecks.argo.enabled=true --set board.automerge.enabled=true
 render no-board --set board.enabled=false
+render eso --set generatedSecrets=externalSecret --set board.rootToken.mode=externalSecret
+render api-only --set board.ui.enabled=false --set apiIngress.enabled=true --set apiIngress.host=factory-api.example.com --set 'board.apiClients[0].namespace=ci' --set 'board.apiClients[0].podLabels.app=runner'
+render root-existing --set board.rootToken.mode=existing --set board.rootToken.secretName=my-root
+render opencode --set credentials.litellm.apiKey=k --set credentials.litellm.baseUrl=https://llm.example.com/v1 --set credentials.litellm.model=m --set board.defaultHarness=opencode
 
 echo "== refuses to render without the user's keys"
 if helm template omnifleet $C -n factory >/dev/null 2>&1; then echo "chart rendered without credentials" >&2; exit 1; fi
 if helm template omnifleet $C -n factory --set credentials.anthropic.apiKey=k --set credentials.git.token=t --set board.image=x >/dev/null 2>&1; then echo "chart rendered without board settings" >&2; exit 1; fi
+# shellcheck disable=SC2086
+if helm template omnifleet $C -n factory $BASE --set board.defaultHarness=opencode >/dev/null 2>&1; then echo "chart rendered opencode as default without a LiteLLM model" >&2; exit 1; fi
+# shellcheck disable=SC2086
+if helm template omnifleet $C -n factory $BASE --set board.rootToken.mode=bogus >/dev/null 2>&1; then echo "chart rendered an unknown rootToken.mode" >&2; exit 1; fi
 echo "chart matrix OK"

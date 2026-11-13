@@ -23,18 +23,18 @@ const esc=(t)=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'
 async function api(path,opt={}){const r=await fetch('api/'+path,{...opt,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:opt.body&&JSON.stringify(opt.body)});
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
 async function load(){
- try{const h=await api('status');$('#health').textContent=`omnigent ${h.omnigent?'ok':'DOWN'} · git ${h.git?'ok':'DOWN'} · review ${h.review_model?'on':'off'} · automerge ${h.automerge?'on':'off'}`}catch(e){$('#health').textContent=String(e.message)}
+ try{const h=await api('status');$('#health').textContent=`omnigent ${h.omnigent?'ok':'DOWN'} · git ${h.git?'ok':'DOWN'} · review ${h.review_model?'on':'off'} · automerge ${h.automerge?'on':'off'} · default ${esc(h.default_harness||'claude')}${h.opencode?'':' (opencode: no model)'}`}catch(e){$('#health').textContent=String(e.message)}
  let items=[];try{items=await api('issues')}catch(e){}
  $('#cols').innerHTML=S.map(s=>`<div class="col"><h2>${s.replace('_',' ')}</h2>${items.filter(i=>i.status===s).map(i=>`<div class="card ${i.blocked?'blocked':''}" data-k="${esc(i.key)}"><b>${esc(i.key)}</b> ${esc(i.title)}<br><small>${esc(i.type)} · ${esc(i.repo||'no repo')}${i.blocked?' · blocked':''}</small></div>`).join('')}</div>`).join('');
  document.querySelectorAll('.card').forEach(c=>c.onclick=()=>show(c.dataset.k));}
 async function show(k){const i=await api('issues/'+k);const d=$('#detail');d.hidden=false;
  d.innerHTML=`<h3>${esc(i.key)} ${esc(i.title)}</h3><p>${esc(i.status)} · ${esc(i.repo||'no repo')} ${i.mr_url?`· <a href="${esc(i.mr_url)}" rel="noopener">merge request</a>`:''}</p><pre style="white-space:pre-wrap">${esc(i.description)}</pre>
- <p><button id="b">Build (queue an agent run)</button> <select id="st">${S.map(s=>`<option ${s===i.status?'selected':''}>${s}</option>`).join('')}</select> <button id="mv">Move</button></p>
+ <p><select id="hn" title="Agent"><option value="" ${i.harness?'':'selected'}>default agent</option><option value="claude" ${i.harness==='claude'?'selected':''}>Claude Code</option><option value="opencode" ${i.harness==='opencode'?'selected':''}>opencode</option></select> <button id="b">Build (queue an agent run)</button> <select id="st">${S.map(s=>`<option ${s===i.status?'selected':''}>${s}</option>`).join('')}</select> <button id="mv">Move</button></p>
  <p>Runs: ${i.runs.map(r=>`#${r.attempt} ${esc(r.status)}${r.error?' ('+esc(r.error)+')':''}`).join(', ')||'none'}</p>
  <h4>Comments</h4>${i.comments.map(c=>`<div class="c"><b>${esc(c.author)}</b> <small>${new Date(c.created_at).toLocaleString()}</small>\n${esc(c.body)}</div>`).join('')}
  <textarea id="cb" placeholder="Comment, or feedback for the next attempt"></textarea><p><button id="cm">Comment</button> <button id="fb">Request changes (queue build with this feedback)</button></p><p id="err" style="color:#c33"></p>`;
  const go=(f)=>async()=>{try{await f();await show(k);await load()}catch(e){$('#err').textContent=e.message}};
- $('#b').onclick=go(()=>api(`issues/${k}/build`,{method:'POST',body:{}}));
+ $('#b').onclick=go(async()=>{const h=$('#hn').value;if(h!==(i.harness||''))await api('issues/'+k,{method:'PATCH',body:{harness:h||null}});return api(`issues/${k}/build`,{method:'POST',body:{}})});
  $('#mv').onclick=go(()=>api('issues/'+k,{method:'PATCH',body:{status:$('#st').value}}));
  $('#cm').onclick=go(()=>api(`issues/${k}/comments`,{method:'POST',body:{body:$('#cb').value}}));
  $('#fb').onclick=go(()=>api(`issues/${k}/build`,{method:'POST',body:{feedback:$('#cb').value}}));}

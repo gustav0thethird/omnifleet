@@ -35,3 +35,32 @@ spec:
             pathType: Prefix
             backend: { service: { name: omnigent, port: { number: 80 } } }
 {{- end }}
+{{- if and .Values.apiIngress.enabled .Values.board.enabled }}
+---
+# The board API on its own host, for machine clients with the root token: only /api and /healthz,
+# none of the main Ingress's SSO annotations, and never the UI or Omnigent.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: factory-board-api
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- with .Values.apiIngress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with (.Values.apiIngress.className | default .Values.ingress.className) }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.apiIngress.tls.enabled }}
+  tls:
+    - hosts: [{{ required "apiIngress.host is required" .Values.apiIngress.host }}]
+      secretName: {{ .Values.apiIngress.tls.secretName | default "factory-board-api-tls" }}
+  {{- end }}
+  rules:
+    - host: {{ required "apiIngress.host is required" .Values.apiIngress.host }}
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: factory-board, port: { number: 80 } } } }
+          - { path: /healthz, pathType: Exact, backend: { service: { name: factory-board, port: { number: 80 } } } }
+{{- end }}

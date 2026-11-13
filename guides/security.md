@@ -60,7 +60,7 @@ Nothing in the kit is a credential of ours. You supply and own each one:
 | agents' Git token (`credentials.git.token`) | every sandbox | the least you can: GitLab group/project access token, **Developer** role (cannot push to protected branches), scopes `api` + `write_repository`, **an expiry of 30 days or less**; GitHub fine-grained token or a GitHub App installation token limited to the chosen repositories, `contents:write` + `pull_requests:write`. Never an admin or personal token |
 | board's Git token (`board.git.token`) | the board only, never in a sandbox | can open/merge MRs and read pipelines, so keep it separate from the agents' token. Not needed to push |
 | model key (`credentials.anthropic.apiKey` / `litellm`) | sandboxes (and the review, unless `board.review.apiKey` is set) | a key made for the factory, with a **spend limit** (Anthropic workspace limit; LiteLLM virtual key with `max_budget` and `duration`). Never an employee's subscription token; the kit does not use one |
-| board admin token | you / automation | generated once, in a Secret; rotate by setting `board.adminToken` and upgrading |
+| board root token | you / automation | seeded once by the board (`board.rootToken.mode: generate`) or ESO, or yours; never in values. Rotate by deleting the Secret and restarting the board |
 | per-run agent token | one sandbox, one ticket | random, shown to the agent once in its prompt, stored hashed, valid only while the run is live, and it can only comment on, start, finish or block **its own** ticket |
 | Omnigent API bearer (oidc mode) | the board | HS256, 5-minute lifetime, minted per call |
 

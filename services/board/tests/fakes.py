@@ -20,7 +20,15 @@ class FakeOmni:
     def create_task(self, name, prompt, agent, cost, harness, model=None):
         if self.fail_create:
             raise RuntimeError("did not create a child pod")
-        t = {"id": f"t{len(self.tasks) + 1}", "name": name, "prompt": prompt, "last_run_status": None, "last_run_conversation_id": None}
+        t = {
+            "id": f"t{len(self.tasks) + 1}",
+            "name": name,
+            "prompt": prompt,
+            "agent": agent,
+            "model": model,
+            "last_run_status": None,
+            "last_run_conversation_id": None,
+        }
         self.tasks[t["id"]] = t
         return t
 

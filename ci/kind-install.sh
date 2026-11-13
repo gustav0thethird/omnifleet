@@ -14,7 +14,6 @@ HOST=factory.example.com
 KEEP=${KEEP_CLUSTER:-0}
 ANTHROPIC_KEY="sk-ant-ci-$(openssl rand -hex 16)"
 GIT_TOKEN="ci-$(openssl rand -hex 16)"
-ADMIN_TOKEN="ci-admin-$(openssl rand -hex 16)"
 log() { printf '\n== %s\n' "$*"; }
 
 cleanup() {
@@ -52,7 +51,6 @@ values() {
     --set "credentials.anthropic.apiKey=$ANTHROPIC_KEY"
     --set "credentials.git.token=$GIT_TOKEN"
     --set "board.image=$IMG"
-    --set "board.adminToken=$ADMIN_TOKEN"
     --set "board.git.web=https://gitlab.example.com"
     --set "board.git.token=$GIT_TOKEN"
     --set "board.actAs=ci@example.com"
@@ -82,6 +80,10 @@ kubectl -n factory-sandboxes get ns factory-sandboxes -o jsonpath='{.metadata.la
 kubectl -n factory-sandboxes get resourcequota sandboxes >/dev/null
 kubectl -n factory-sandboxes get serviceaccount omnigent-runner -o jsonpath='{.automountServiceAccountToken}' | grep -qx false
 
+log "the board seeded its root token on first start"
+ADMIN_TOKEN=$(kubectl -n "$NS" get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)
+[ "${#ADMIN_TOKEN}" -ge 40 ] || { echo "root token missing or short"; exit 1; }
+
 log "the board answers, is guarded, and the factory sees Omnigent"
 kubectl -n "$NS" port-forward svc/factory-board 18081:80 >/dev/null 2>&1 &
 PF_PID=$!
@@ -91,6 +93,9 @@ curl -fsS http://127.0.0.1:18081/healthz >/dev/null
 auth=(-H "Authorization: Bearer $ADMIN_TOKEN")
 curl -fsS "${auth[@]}" -X POST http://127.0.0.1:18081/api/issues -d '{"title":"kind smoke","repo":"team/app"}' | grep -q '"key": "FAC-1"'
 curl -fsS "${auth[@]}" http://127.0.0.1:18081/api/status | tee /dev/stderr | grep -q '"omnigent": true'
+# API-only use: one call creates the ticket and queues its run.
+curl -fsS "${auth[@]}" -X POST http://127.0.0.1:18081/api/tasks -d '{"title":"kind task","repo":"team/app"}' | grep -q '"key": "FAC-2"'
+curl -fsS "${auth[@]}" http://127.0.0.1:18081/api/tasks/FAC-2 | grep -q '"runs"'
 # An agent token cannot be forged and the admin token is not an agent token.
 [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:18081/api/agent -d '{"action":"start"}')" = 403 ]
 kill "$PF_PID"; PF_PID=
@@ -112,6 +117,9 @@ before=$(kubectl -n "$NS" get secret omnigent-db -o jsonpath='{.data.password}')
 helm upgrade omnifleet chart/omnifleet "${helm_args[@]}" --wait --timeout 8m
 after=$(kubectl -n "$NS" get secret omnigent-db -o jsonpath='{.data.password}')
 [ "$before" = "$after" ] || { echo "database password changed on upgrade"; exit 1; }
+kubectl -n "$NS" rollout status deploy/factory-board --timeout=120s
+[ "$(kubectl -n "$NS" get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)" = "$ADMIN_TOKEN" ] \
+  || { echo "root token changed on upgrade"; exit 1; }
 
 log "uninstall is clean"
 helm uninstall omnifleet -n "$NS" --wait

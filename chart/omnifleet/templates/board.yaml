@@ -58,10 +58,17 @@ spec:
           envFrom:
             - configMapRef: { name: factory-board }
             - secretRef: { name: {{ $secret }} }
-          {{- if eq .Values.omnigent.auth.mode "oidc" }}
+          {{- if or (eq .Values.omnigent.auth.mode "oidc") (ne $b.rootToken.mode "generate") }}
           env:
+            {{- if eq .Values.omnigent.auth.mode "oidc" }}
             - name: OMNIGENT_SESSION_SECRET
               valueFrom: { secretKeyRef: { name: omnigent-session, key: OMNIGENT_OIDC_COOKIE_SECRET } }
+            {{- end }}
+            {{- if ne $b.rootToken.mode "generate" }}
+            # Created by ESO or by you; the pod waits until it exists.
+            - name: BOARD_ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $b.rootToken.secretName }}, key: BOARD_ADMIN_TOKEN } }
+            {{- end }}
           {{- end }}
           volumeMounts: [{ name: data, mountPath: /data }]
           securityContext:
@@ -121,6 +128,30 @@ metadata:
   name: factory-board-argo-read
   namespace: {{ $b.deployChecks.argo.namespace }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: factory-board-argo-read }
+subjects:
+  - { kind: ServiceAccount, name: factory-board, namespace: {{ .Release.Namespace }} }
+{{- end }}
+{{- if eq $b.rootToken.mode "generate" }}
+---
+# Root-token seeding: read the one Secret, and create Secrets in this namespace (create cannot be
+# limited to a name). The board creates only rootToken.secretName and never updates or deletes it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: factory-board-root-token
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+rules:
+  - { apiGroups: [""], resources: [secrets], resourceNames: [{{ $b.rootToken.secretName }}], verbs: [get] }
+  - { apiGroups: [""], resources: [secrets], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: factory-board-root-token
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: factory-board-root-token }
 subjects:
   - { kind: ServiceAccount, name: factory-board, namespace: {{ .Release.Namespace }} }
 {{- end }}

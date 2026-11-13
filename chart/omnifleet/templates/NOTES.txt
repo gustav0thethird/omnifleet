@@ -7,11 +7,11 @@ Reach them without an ingress:
   kubectl -n {{ .Release.Namespace }} port-forward svc/omnigent 8000:80
 {{- if .Values.board.enabled }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/factory-board 8081:80     # then open http://localhost:8081
-  Board admin token:
-  kubectl -n {{ .Release.Namespace }} get secret {{ .Values.board.existingSecret | default "factory-board" }} -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
+  Board root token ({{ .Values.board.rootToken.mode }}{{ if eq .Values.board.rootToken.mode "generate" }}: created by the board on its first start{{ end }}):
+  kubectl -n {{ .Release.Namespace }} get secret {{ .Values.board.rootToken.secretName }} -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
 {{- end }}
 {{ if eq .Values.omnigent.auth.mode "header" }}
 Auth mode "header": the Omnigent server trusts the {{ include "omnifleet.authHeader" . }} header. Only the gateway, the board
 {{- if .Values.ingress.enabled }} and your ingress controller{{ end }} can reach it. Before exposing it, put an SSO proxy in front (docs/security.md).
 {{- end }}
-Docs: docs/quickstart.md, docs/security.md
+Docs: guides/quickstart.md, guides/security.md

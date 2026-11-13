@@ -32,6 +32,13 @@ data:
   BOARD_DEPLOY_WAIT_MS: {{ mul $b.deployChecks.waitMinutes 60000 | quote }}
   BOARD_ARGO_NAMESPACE: {{ $b.deployChecks.argo.namespace | quote }}
   BOARD_BRANCH_PREFIX: {{ $b.branchPrefix | quote }}
+  BOARD_DEFAULT_HARNESS: {{ $b.defaultHarness | quote }}
+  BOARD_UI: {{ $b.ui.enabled | ternary "1" "0" | quote }}
+  {{- if eq $b.rootToken.mode "generate" }}
+  # The board seeds its root token into this Secret on first start (and reads it back after).
+  BOARD_ROOT_TOKEN_SECRET: {{ $b.rootToken.secretName | quote }}
+  {{- end }}
+  BOARD_OPENCODE_MODEL: {{ .Values.credentials.litellm.model | quote }}
   BOARD_POST_MERGE_IGNORE_JOBS: {{ $b.postMergeIgnoreJobs | quote }}
   BOARD_REVIEW_RULES: {{ $b.review.rules | quote }}
   {{- range $k, $v := $b.extraEnv }}

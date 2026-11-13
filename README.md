@@ -50,6 +50,7 @@ no subscription tokens.
 - [Ticket workflow](#ticket-workflow)
 - [Data model](#data-model)
 - [What an agent sees](#what-an-agent-sees)
+- [Agents: Claude Code and opencode](#agents-claude-code-and-opencode)
 - [Concepts](#concepts)
 - [Quick start](#quick-start)
 - [Installing on a real cluster](#installing-on-a-real-cluster)
@@ -58,7 +59,9 @@ no subscription tokens.
   - [Common values](#common-values)
   - [Board values](#board-values)
   - [Board environment variables](#board-environment-variables)
+- [Root token](#root-token)
 - [Board API reference](#board-api-reference)
+- [Using it without the board UI](#using-it-without-the-board-ui)
 - [Board UI](#board-ui)
 - [AI review](#ai-review)
 - [Auto-merge](#auto-merge)
@@ -225,9 +228,63 @@ curl -s -X POST $BOARD/board -H "Authorization: Bearer $RUN_TOKEN" -H 'Content-T
 ```
 
 The token is random, stored hashed, valid only while the run is live, and opens only its own ticket. The
-runner image also carries house rules (`/etc/claude-code/CLAUDE.md`, mirrored as opencode `AGENTS.md`):
-stay on the ticket, run the repository's checks and report the real result, fill in the repository's
-MR template, never add a release token, never commit secrets.
+runner image also carries house rules in `/etc/claude-code/CLAUDE.md`: stay on the ticket, run the
+repository's checks and report the real result, fill in the repository's MR template, never add a
+release token, never commit secrets. Claude Code loads that file itself (managed memory); every run's
+prompt also tells the agent to follow it, which is how opencode gets the same rules (see below).
+
+## Agents: Claude Code and opencode
+
+Each run uses one of Omnigent's two built-in harnesses:
+
+| | Claude Code (`claude`) | opencode (`opencode`) |
+|---|---|---|
+| Omnigent agent | `claude-native` | `opencode-native` |
+| model access | `credentials.anthropic.apiKey`, or `credentials.anthropic.baseUrl` for a gateway that speaks the Anthropic API | `credentials.litellm.baseUrl` + `apiKey` (any OpenAI-compatible endpoint) |
+| model | Claude Code's default, or `ANTHROPIC_MODEL` via `credentials.extraEnv` | `credentials.litellm.model`, the alias your LiteLLM serves (e.g. `my-coder-model`) |
+| permissions | `bypassPermissions` (the sandbox is the boundary) | Omnigent's opencode policy |
+| house rules | loaded automatically from `/etc/claude-code/CLAUDE.md` | read by the agent because the prompt points at the file |
+
+**Choosing the agent.** `board.defaultHarness` (`claude` or `opencode`) applies to every ticket that
+does not choose. A ticket chooses with its `harness` field (`POST`/`PATCH /api/issues`), or the agent
+dropdown next to **Build** in the UI. The board refuses to build an opencode ticket when no model is
+configured, rather than starting a sandbox that cannot answer.
+
+**The preloaded `opencode.json`.** The runner image ships
+`/opt/factory/xdg/opencode/opencode.json` (`XDG_CONFIG_HOME=/opt/factory/xdg`, because `HOME` is an
+emptyDir in runner pods):
+
+```json
+{
+  "model": "litellm/{env:OPENCODE_MODEL}",
+  "provider": {
+    "litellm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "{env:LITELLM_BASE_URL}", "apiKey": "{env:LITELLM_API_KEY}" },
+      "models": { "{env:OPENCODE_MODEL}": { "tool_call": true } }
+    }
+  }
+}
+```
+
+The chart puts `LITELLM_BASE_URL`, `LITELLM_API_KEY` and `OPENCODE_MODEL` (from
+`credentials.litellm.model`) in the sandbox credentials Secret and on the runner's environment
+passthrough list, and opencode substitutes them when it loads the config. Changing the model is a
+`helm upgrade`, not an image rebuild. The board also pins `litellm/<model>` on every opencode run.
+
+How Omnigent (v0.20.0) treats this file, which decides what you can put in it:
+
+- It starts each session's `opencode serve` with its **own** per-session `XDG_CONFIG_HOME` and writes a
+  fresh `opencode.json` there. From the runner's file it carries over **only `provider`, `model` and
+  `plugin`**; everything else (`instructions`, `mcp`, `permission`, ...) is ignored, and so is a global
+  `AGENTS.md` next to it.
+- It removes `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT` from the session environment, so those
+  cannot be used to inject config either.
+
+To offer several models, build your own runner image with more entries under `provider.litellm.models`
+(fixed names, no `{env:...}` needed) and set the model per ticket in a future release, or run one
+installation per model family. Keep `tool_call: true`: opencode only uses tools with models that
+declare it.
 
 ## Concepts
 
@@ -274,7 +331,17 @@ omnigent:
 ```bash
 helm install omnifleet chart/omnifleet -n factory --create-namespace -f my-values.yaml --wait --timeout 12m
 kubectl -n factory port-forward svc/factory-board 8081:80 &
-kubectl -n factory get secret factory-board -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
+kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
+```
+
+For opencode instead of Claude Code, swap the model block:
+
+```yaml
+credentials:
+  litellm: { baseUrl: "https://llm.example.com/v1", apiKey: "sk-...", model: "my-coder-model" }
+board:
+  defaultHarness: opencode
+  review: { format: openai, model: "my-coder-model" }
 ```
 
 Open <http://localhost:8081>, **Set token**, create a ticket for `mygroup/playground`, open it, **Build**.
@@ -325,9 +392,11 @@ to render without the required values, with a message naming what is missing.
 | `board.git.web`, `board.git.token`, `board.git.provider` | your Git server, the board's token, `gitlab` or `github` |
 | `board.repoAllow` | comma-separated globs of repositories the factory may change (`group/**`). Empty allows nothing |
 | `board.review.model` | the model that reviews merge requests (when `board.review.enabled`) |
+| `credentials.litellm.model` | only for opencode: the LiteLLM model alias it runs with |
 
 Or reference Secrets you manage: `credentials.existingSecret` (sandbox namespace), `board.existingSecret`
-(`BOARD_ADMIN_TOKEN`, `BOARD_GIT_TOKEN`, `BOARD_REVIEW_API_KEY`), `omnigent.auth.oidc.existingSecret`.
+(`BOARD_GIT_TOKEN`, `BOARD_REVIEW_API_KEY`, `BOARD_NOTIFY_WEBHOOK`), `omnigent.auth.oidc.existingSecret`.
+The root token has its own setting: [Root token](#root-token).
 
 ### Common values
 
@@ -347,6 +416,8 @@ Or reference Secrets you manage: `credentials.existingSecret` (sandbox namespace
 | `ingress.*` | off | see [install](guides/install.md#expose-it) |
 | `policies.kyverno.enabled` | `false` | see [Kyverno policies](#kyverno-policies) |
 | `postgres.external.*` | off | your own Postgres (`DATABASE_URL` in a Secret) |
+| `generatedSecrets` | `helm` | `externalSecret`: the Postgres password, cookie and session secrets (and an ESO root token) are generated in-cluster by External Secrets Operator. **Use it with Argo CD or any `helm template` flow**: Helm's `lookup` is not available there, so `helm` mode would regenerate them on every sync |
+| `apiIngress.*` | off | an API-only Ingress on its own host, see [below](#using-it-without-the-board-ui) |
 | `omnigent.server.storageClass`, `postgres.storageClass`, `board.storageClass` | cluster default | for clusters without a default StorageClass |
 
 ### Board values
@@ -359,6 +430,10 @@ Or reference Secrets you manage: `credentials.existingSecret` (sandbox namespace
 | `board.notify.webhook` | Slack/Teams-style incoming webhook; receives `{"text": "..."}` when a ticket needs a person |
 | `board.postMergeIgnoreJobs` | default-branch jobs whose failure says nothing about the merged code (docs, mirror) |
 | `board.branchPrefix` | prefix of agent branches (default `feature/`) |
+| `board.defaultHarness` | `claude` (default) or `opencode`, for tickets that do not choose |
+| `board.rootToken.mode` / `.secretName` | `generate` / `factory-board-root`, see [Root token](#root-token) |
+| `board.ui.enabled` | `false` serves the API only |
+| `board.apiClients` | other pods allowed to call the board API in-cluster (`{namespace, podLabels}`) |
 | `board.pollSeconds` | how often the factory loop runs (default 60) |
 | `board.extraEnv` | any other variable from the table below |
 
@@ -372,7 +447,9 @@ Source: [`services/board/omnifleet_board/config.py`](services/board/omnifleet_bo
 | `BOARD_DB` | `/data/board.db` | SQLite file |
 | `BOARD_PORT` | `8080` | listen port |
 | `BOARD_POLL_SECONDS` | `60` | factory loop interval |
-| `BOARD_ADMIN_TOKEN` | generated | bearer token for the API and UI |
+| `BOARD_ADMIN_TOKEN` | | the root token, when it comes from a Secret (`rootToken.mode` `externalSecret`/`existing`) |
+| `BOARD_ROOT_TOKEN_SECRET` | | `generate` mode: the Secret the board seeds its root token into |
+| `BOARD_UI` | `1` | `0` turns the UI off (API only) |
 | `OMNIGENT_URL` | `http://omnigent` | Omnigent server |
 | `OMNIGENT_ACT_AS` | | identity the board uses in Omnigent |
 | `OMNIGENT_AUTH_MODE` | `header` | `header` or `oidc` |
@@ -383,6 +460,8 @@ Source: [`services/board/omnifleet_board/config.py`](services/board/omnifleet_bo
 | `BOARD_REVIEWER` | | reviewer added to approved MRs |
 | `BOARD_REPO_ALLOW` / `BOARD_REPO_DENY` | | repository globs |
 | `BOARD_BRANCH_PREFIX` | `feature/` | agent branch prefix |
+| `BOARD_DEFAULT_HARNESS` | `claude` | agent for tickets that do not choose |
+| `BOARD_OPENCODE_MODEL` | | LiteLLM model alias for opencode runs (from `credentials.litellm.model`) |
 | `BOARD_REVIEW_ENABLED` | `1` | AI review on or off |
 | `BOARD_REVIEW_FORMAT` / `_BASE_URL` / `_API_KEY` / `_MODEL` / `_RULES` | `anthropic` | review endpoint |
 | `BOARD_AUTOMERGE` | `0` | auto-merge |
@@ -398,33 +477,92 @@ Source: [`services/board/omnifleet_board/config.py`](services/board/omnifleet_bo
 | `BOARD_CI_WAIT_MS` | 60 min | how long to wait for MR CI before reviewing anyway |
 | `BOARD_MAX_INFRA_RETRIES` / `BOARD_BACKOFF_SCALE` | 6 / 1 | infrastructure retries and back-off multiplier |
 
+## Root token
+
+The board's API and UI take one bearer token, the **root token**. Like Vault's initial root token or a package registry's first admin password, it exists before anyone logs in, it is never written into values or
+Git, and you read it from the cluster. `board.rootToken.mode` decides where it comes from:
+
+| mode | what happens | use it when |
+|---|---|---|
+| `generate` (default) | On its first start the board creates Secret `factory-board-root` (key `BOARD_ADMIN_TOKEN`) with 256 random bits, and reads it back on every later start. It never updates or deletes it. The token is never logged; the log says where to find it | you want nothing to set up; works the same with `helm install` and Argo CD |
+| `externalSecret` | The chart renders an External Secrets Operator `Password` generator and an `ExternalSecret` (`refreshInterval: "0"`) that creates the Secret once | ESO already runs in the cluster and you want ESO to own every generated secret (pair with `generatedSecrets: externalSecret`) |
+| `existing` | You create `rootToken.secretName` with key `BOARD_ADMIN_TOKEN` (an ExternalSecret from Vault or a cloud store, sealed-secrets, ...) | the token must come from your secret store, e.g. to share it with CI |
+
+```bash
+kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d; echo
+```
+
+- **Rotate:** delete the Secret and restart the board (`generate`); delete the Secret and let ESO
+  recreate it, then restart the board (`externalSecret`); change it in your store (`existing`).
+- **`generate` RBAC:** the board may `get` that one Secret and `create` Secrets in its own namespace
+  (Kubernetes cannot limit `create` to a name). It creates only the root-token Secret.
+- **Uninstall keeps it:** the Secret was created by the board, not Helm, so `helm uninstall` leaves
+  it and a reinstall reuses the same token. Delete it to start over.
+- In `externalSecret`/`existing` modes the board pod waits (`CreateContainerConfigError`) until the
+  Secret exists.
+
 ## Board API reference
 
-Base path `/api` (`/factory/api` behind the ingress). Every call needs
-`Authorization: Bearer <BOARD_ADMIN_TOKEN>`, except `/healthz` and the agent endpoint.
+Base path `/api` (`/factory/api` behind the main ingress). Every call needs
+`Authorization: Bearer <root token>`, except `/healthz` and the agent endpoint.
 
 | method | path | body / query | returns |
 |---|---|---|---|
 | `GET` | `/healthz` | | `{"ok": true}` (liveness) |
-| `GET` | `/api/status` | | `{omnigent, git}` reachability, `identity` and `review_model` configured, `automerge` on/off, run counts by status |
+| `GET` | `/api/status` | | `{omnigent, git}` reachability, `identity` and `review_model` configured, `automerge` on/off, `default_harness`, `opencode` (model configured), run counts by status |
 | `GET` | `/api/issues` | `?status=&project=` | list of issues |
-| `POST` | `/api/issues` | `{title, repo, description, acceptance, type, priority, labels, project}` | the created issue (`201`); `400` if the repository is not allowed |
+| `POST` | `/api/issues` | `{title, repo, description, acceptance, type, priority, labels, project, harness}` | the created issue (`201`); `400` if the repository is not allowed |
 | `GET` | `/api/issues/{KEY}` | | the issue with `comments`, `history` and `runs` |
-| `PATCH` | `/api/issues/{KEY}` | editable fields only (`status`, `title`, ...) | the updated issue; moves must follow the [workflow](#ticket-workflow) |
+| `PATCH` | `/api/issues/{KEY}` | editable fields only (`status`, `title`, `harness`, ...) | the updated issue; moves must follow the [workflow](#ticket-workflow) |
 | `POST` | `/api/issues/{KEY}/comments` | `{body}` | `201` |
 | `POST` | `/api/issues/{KEY}/build` | `{feedback?}` | queues a run (clears `blocked`) |
+| `POST` | `/api/tasks` | `{title, repo, description, acceptance, harness, type, priority, labels, project, feedback?}` | creates the ticket and queues its run in one call: `201 {key, queued, skipped, task}` |
+| `GET` | `/api/tasks/{KEY}` | | compact progress: `status`, `blocked`, `branch`, `mr_url`, `resolution`, `merge_sha`, `post_merge`, and `runs` (attempt, status, harness, review verdict, error) |
 | `POST` | `/api/agent` | agent actions (above) | agents only, per-run token; exposed to sandboxes as `POST /board` via the gateway, at most 64 KiB |
 
 Errors are JSON `{"error": "..."}` with `400`, `401`, `403`, `404`; internals are never returned (`500`
 with `"internal error"`, details in the board log).
 
 ```bash
-B=http://localhost:8081; T=$(kubectl -n factory get secret factory-board -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)
+B=http://localhost:8081; T=$(kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)
 curl -s -X POST $B/api/issues -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
   -d '{"title":"Add a README badge","repo":"mygroup/playground","acceptance":"CI badge at the top of README.md"}'
 curl -s -X POST $B/api/issues/FAC-1/build -H "Authorization: Bearer $T"
 curl -s $B/api/issues/FAC-1 -H "Authorization: Bearer $T" | jq '.status, .runs[-1].status, .mr_url'
 ```
+
+## Using it without the board UI
+
+The board UI is optional: everything it does is the API, and the factory loop runs the same either
+way. To drive Omnifleet from your own tools (a CI job, a chat bot, another planner):
+
+```yaml
+board:
+  ui: { enabled: false }          # / answers 404; the API stays
+  apiClients:                     # in-cluster callers (NetworkPolicy)
+    - { namespace: ci, podLabels: { app: gitlab-runner } }
+apiIngress:                       # and/or from outside the cluster, API paths only
+  enabled: true
+  host: factory-api.example.com
+  tls: { enabled: true }
+  annotations: { cert-manager.io/cluster-issuer: letsencrypt }
+```
+
+`apiIngress` is a second Ingress that routes only `/api` and `/healthz` to the board, on its own
+host, without the SSO annotations of the main Ingress (machine clients cannot do an SSO login). It
+never exposes the UI or Omnigent. Keep TLS on: the root token is the only credential.
+
+```bash
+T=$(kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)
+curl -s -X POST https://factory-api.example.com/api/tasks -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"title":"Bump the base image","repo":"platform/api","acceptance":"CI green on the new image","harness":"opencode"}'
+# {"key": "FAC-7", "queued": true, "skipped": [], "task": {...}}
+curl -s https://factory-api.example.com/api/tasks/FAC-7 -H "Authorization: Bearer $T" | jq '.status, .mr_url, .runs[-1]'
+```
+
+A task is a ticket underneath, so the UI, notifications, review, auto-merge and deploy checks all
+behave the same. Omnigent's own API (`/` on the main host) is a different thing: it runs one agent
+session, with no review, merge or deploy loop around it.
 
 ## Board UI
 
@@ -554,7 +692,7 @@ The policies are tested against good and bad sample pods in CI (`ci/policy-test.
 | agents' Git token | every sandbox | GitLab project/group access token, **Developer**, `api` + `write_repository`, expiry ≤ 30 days; GitHub fine-grained token or App installation token on the chosen repositories, `contents:write` + `pull_requests:write`. Never an admin or personal token |
 | board's Git token | the board only | opens and merges MRs, reads pipelines; separate from the agents' token |
 | model key | sandboxes (and the review unless `board.review.apiKey` is set) | a key made for the factory with a **spend limit** (Anthropic workspace limit, or a LiteLLM virtual key with `max_budget`). Never a person's subscription |
-| board admin token | you, automation | generated once into a Secret; rotate with `board.adminToken` and `helm upgrade` |
+| root token | you, automation | seeded once into a Secret by the board or ESO, or from your store; see [Root token](#root-token) |
 | per-run agent token | one sandbox, one ticket | random, hashed at rest, valid only while the run is live |
 | Omnigent bearer (`oidc` mode) | the board | HS256, 5-minute lifetime, minted per call |
 
@@ -568,6 +706,7 @@ and set `runner.reaper.maxAgeS` and `runner.keepWarmS` below the token lifetime.
 |---|---|
 | **upgrade** | `helm upgrade omnifleet chart/omnifleet -n factory -f my-values.yaml --wait`. Generated secrets (database password, session secret, admin token) survive upgrades |
 | **upgrade Omnigent** | change the three pins together (`Chart.yaml` `appVersion`, the server and runner image tags in `values.yaml`, `OMNIGENT_VERSION` in `images/runner/Dockerfile`), refresh `third_party/omnigent/{LICENSE,NOTICE,SHA256SUMS}` from the same tag, run `ci/check-attribution.sh` |
+| **GitOps (Argo CD, Flux)** | set `generatedSecrets: externalSecret` (needs ESO) so generated secrets are not re-rolled on every sync; the root token's default `generate` mode is already GitOps-safe |
 | **back up** | three volumes hold state: `omnigent-artifacts`, the Postgres volume, `factory-board-data`. Snapshot them, or `pg_dump` and copy `/data/board.db` with the board stopped |
 | **rotate tokens** | change the value or your Secret, `helm upgrade`; new sandboxes pick it up |
 | **more parallel agents** | raise `runner.quota.*` and `board.limits.maxRunning` together |
@@ -584,6 +723,8 @@ and set `runner.reaper.maxAgeS` and `runner.keepWarmS` below the token lifetime.
 | *repo is not allowed* | `board.repoAllow` / `board.repoDeny` |
 | `git: DOWN` | the board token's scope, or `board.git.web` |
 | label `review-skipped`, no review comment | `board.review.model`, or no key for the review endpoint |
+| *opencode needs a model* on Build | set `credentials.litellm.model` (and `baseUrl`, `apiKey`) |
+| opencode session answers nothing or uses the wrong model | the alias in `credentials.litellm.model` must exist on your LiteLLM (`GET /v1/models`); the header shows `opencode: no model` when it is unset |
 | sandboxes cannot reach Git | `egress.privateHosts` (Git hosts on private addresses are excluded from the internet rule) |
 | sandboxes never cleaned up | `kubectl -n factory get cronjob`, reaper logs; `runner.reaper.*` |
 | Omnigent UI shows nothing on port-forward | `header` mode needs the identity header; see the [quickstart](guides/quickstart.md#open-omnigents-own-ui-optional) |
@@ -593,7 +734,7 @@ and set `runner.reaper.maxAgeS` and `runner.keepWarmS` below the token lifetime.
 ```bash
 python3 -m unittest discover -s tests                              # chart helpers: reaper, site-content check
 (cd services/board && python3 -m unittest discover -s tests -t .)  # board: factory loop, providers, store, auto-merge
-ci/render-matrix.sh      # helm lint + template for 9 option sets, validated with kubeconform
+ci/render-matrix.sh      # helm lint + template for 13 option sets, validated with kubeconform
 ci/policy-test.sh        # Kyverno policies against good and bad sample pods
 ci/kind-install.sh       # fresh kind cluster, install with throwaway keys, smoke test, uninstall
 ci/check-attribution.sh  # Omnigent LICENSE/NOTICE intact and versions consistent

@@ -34,6 +34,12 @@ def targets_for(repo, raw):
     return [t for t in lst if isinstance(t, dict) and t.get("workload") and t.get("namespace")] if isinstance(lst, list) else []
 
 
+class KubeError(RuntimeError):
+    def __init__(self, path, code):
+        super().__init__(f"kube {path.split('?')[0]}: {code}")
+        self.code = code
+
+
 class Kube:
     def __init__(self, api=None, token=None):
         self.api = (api or os.environ.get("BOARD_KUBE_API") or "https://kubernetes.default.svc").rstrip("/")
@@ -49,12 +55,22 @@ class Kube:
             return ""
 
     def get(self, path):
-        req = urllib.request.Request(self.api + path, headers={"Authorization": f"Bearer {self.token()}", "Accept": "application/json"})
+        return self._call("GET", path)
+
+    def post(self, path, body):
+        return self._call("POST", path, body)
+
+    def _call(self, method, path, body=None):
+        headers = {"Authorization": f"Bearer {self.token()}", "Accept": "application/json"}
+        data = None
+        if body is not None:
+            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        req = urllib.request.Request(self.api + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=15, context=self.ctx) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"kube {path.split('?')[0]}: {e.code}") from None
+            raise KubeError(path, e.code) from None
 
 
 def _sel(m):

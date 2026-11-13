@@ -139,7 +139,7 @@ To publish it:
 
 ## CI for the kit itself
 
-`.github/workflows/ci.yml` runs: unit tests, the chart render matrix (9 option sets, validated with kubeconform),
+`.github/workflows/ci.yml` runs: unit tests, the chart render matrix (13 option sets, validated with kubeconform),
 the no-site-specific-content check, the Omnigent attribution check, and `kind-install`: a fresh kind
 cluster, the kit installed with random throwaway keys, then smoke-tested (board up and guarded, reached through a real
 ingress-nginx at `/factory/`, Omnigent reachable, user secrets in place, generated secrets stable across `helm upgrade`, clean uninstall).
