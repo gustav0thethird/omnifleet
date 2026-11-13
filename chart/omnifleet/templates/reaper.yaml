@@ -1,0 +1,95 @@
+# Backstop for sandbox Jobs nothing ended (board crash, sessions started by hand).
+# Upstream omnigent v0.20.0 has no supported lifetime setting: the Job's
+# activeDeadlineSeconds is the hard-coded _JOB_ACTIVE_DEADLINE_S (7 days) in
+# onboarding/sandboxes/kubernetes.py, and sandbox.kubernetes rejects unknown
+# keys (server/managed_hosts.py), so it cannot be set from config. keep_warm_s
+# only stops the runner process. This CronJob deletes Jobs past runner.reaper.maxAgeS,
+# and Jobs older than runner.reaper.orphanMinAgeS whose host has no live session
+# (seen once: session deletes survived a control-plane outage, the Job deletes did not,
+# and the leaked Jobs held the namespace pod quota).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: omnigent-sandbox-reaper
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reaper
+data:
+  reaper.py: |
+{{ .Files.Get "files/reaper.py" | indent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: omnigent-sandbox-reaper
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reaper
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: omnigent-sandbox-reaper
+  namespace: {{ .Values.runner.namespace }}
+rules:
+  - { apiGroups: [batch], resources: [jobs], verbs: [list, delete] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: omnigent-sandbox-reaper
+  namespace: {{ .Values.runner.namespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: omnigent-sandbox-reaper }
+subjects:
+  - { kind: ServiceAccount, name: omnigent-sandbox-reaper, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: omnigent-sandbox-reaper
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reaper
+spec:
+  schedule: {{ .Values.runner.reaper.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: reaper }
+        spec:
+          serviceAccountName: omnigent-sandbox-reaper
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile: { type: RuntimeDefault }
+          volumes:
+            - { name: reaper, configMap: { name: omnigent-sandbox-reaper } }
+          containers:
+            - name: reaper
+              # Server image: Python and psycopg (the server's own DB driver) are already there.
+              image: {{ .Values.runner.reaper.image | default .Values.omnigent.server.image }}
+              env:
+                - { name: NAMESPACE, value: {{ .Values.runner.namespace | quote }} }
+                - { name: MAX_AGE_S, value: {{ .Values.runner.reaper.maxAgeS | quote }} }
+                - { name: ORPHAN_MIN_AGE_S, value: {{ .Values.runner.reaper.orphanMinAgeS | quote }} }
+                # Read-only use: the orphan check only SELECTs host/session rows.
+                - name: DATABASE_URL
+                  valueFrom: { secretKeyRef: { name: {{ .Values.postgres.external.existingSecret | default "omnigent-db" }}, key: DATABASE_URL } }
+              command: [python3, /opt/reaper/reaper.py]
+              volumeMounts:
+                - { name: reaper, mountPath: /opt/reaper, readOnly: true }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 100m, memory: 96Mi }

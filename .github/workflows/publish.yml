@@ -1,0 +1,120 @@
+# Builds and pushes the board and runner images to ghcr.io; for a version also pushes the chart
+# (OCI), makes sure the GitHub release exists and attaches the chart to it.
+#
+# Runs three ways:
+#   - called by ci.yml on main (no version: images tagged with the commit and `main`);
+#   - called by release.yml after a release cut on GitHub (a tag made with GITHUB_TOKEN starts no
+#     workflow, so it is called directly);
+#   - on a v* tag pushed from outside, i.e. a release cut on GitLab and mirrored here. Its release
+#     notes are the annotated tag's message, so the GitHub release gets the same notes.
+name: publish
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: release version (X.Y.Z); empty for a main build
+        type: string
+        default: ""
+      ref:
+        description: commit to build; defaults to the calling workflow's
+        type: string
+        default: ""
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: existing tag to (re)publish, e.g. v1.2.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      ref: ${{ steps.v.outputs.ref }}
+    steps:
+      - id: v
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_REF: ${{ inputs.ref }}
+          IN_TAG: ${{ inputs.tag }}
+        run: |
+          version="$IN_VERSION" ref="$IN_REF"
+          if [ -n "$IN_TAG" ]; then version="${IN_TAG#v}" ref="$IN_TAG"
+          elif [ -z "$version" ] && [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}" ref="$GITHUB_REF_NAME"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "publishing ${version:-a main build} from ${ref:-$GITHUB_SHA}"
+
+  images:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [board, runner]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.resolve.outputs.ref }}" }
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/omnifleet-${{ matrix.image }}
+          tags: |
+            type=sha,prefix=,enable=${{ needs.resolve.outputs.version == '' }}
+            type=raw,value=main,enable=${{ needs.resolve.outputs.version == '' }}
+            type=semver,pattern={{version}},value=${{ needs.resolve.outputs.version }},enable=${{ needs.resolve.outputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.resolve.outputs.version }},enable=${{ needs.resolve.outputs.version != '' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/${{ matrix.image }}/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  chart:
+    needs: [resolve, images]
+    if: needs.resolve.outputs.version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.resolve.outputs.ref }}" }
+      - uses: azure/setup-helm@v4
+        with: { version: v3.16.3 }
+      - env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          tag="v$VERSION"
+          helm package chart/omnifleet --version "$VERSION" -d dist
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "dist/omnifleet-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+          if ! gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            # Cut on GitLab: the annotated tag carries the notes.
+            git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+            git tag -l --format='%(contents)' "$tag" > notes.md
+            [ -s notes.md ] || echo "Release $tag." > notes.md
+            gh release create "$tag" --repo "$REPO" --title "$tag" --notes-file notes.md --verify-tag
+          fi
+          gh release upload "$tag" "dist/omnifleet-$VERSION.tgz" --repo "$REPO" --clobber

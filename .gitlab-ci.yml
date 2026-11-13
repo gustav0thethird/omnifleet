@@ -1,0 +1,10 @@
+# Standardised yditj CI (yditj/ci-templates): AI documentation (multi-page MkDocs in docs/ + the
+# Backstage catalog, self-merging), FF-only mirror of branches and tags to GitHub, and code quality.
+# Tests, images and the chart run on GitHub Actions (.github/workflows/).
+include:
+  - project: yditj/ci-templates
+    file: ai-docs.yml
+  - project: yditj/ci-templates
+    file: mirror.yml
+  - project: yditj/ci-templates
+    file: quality.yml

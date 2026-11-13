@@ -1,0 +1,115 @@
+# Server: reachable from the ingress controller (when enabled), the sandbox gateway, the
+# board and any listed API clients. Never straight from a sandbox.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: omnigent-server
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: server }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw } }
+        {{- if .Values.board.enabled }}
+        - podSelector: { matchLabels: { app.kubernetes.io/name: factory-board } }
+        {{- end }}
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.ingress.controller.namespace }} } }
+          podSelector: { matchLabels: {{ toJson .Values.ingress.controller.podLabels }} }
+        {{- end }}
+        {{- range .Values.apiClients }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .namespace }} } }
+          podSelector: { matchLabels: {{ toJson .podLabels }} }
+        {{- end }}
+      ports: [{ port: 8000, protocol: TCP }]
+{{- if not .Values.postgres.external.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: omnigent-postgres
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: postgres }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: server } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: db-init } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: reaper } }
+      ports: [{ port: 5432, protocol: TCP }]
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: omnigent-sandbox-gw
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.runner.namespace }} } }
+      ports: [{ port: 8080, protocol: TCP }]
+{{- if .Values.board.enabled }}
+---
+# Board: reachable from the gateway (agents' ticket updates only, path-restricted in the
+# gateway) and the ingress controller. Port-forward bypasses NetworkPolicy by design.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: factory-board
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: factory-board }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw } }
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.ingress.controller.namespace }} } }
+          podSelector: { matchLabels: {{ toJson .Values.ingress.controller.podLabels }} }
+        {{- end }}
+      ports: [{ port: 8080, protocol: TCP }]
+{{- end }}
+---
+# Sandboxes: nothing comes in; out only to DNS, the gateway, your private Git hosts and the
+# internet - not to other pods or the node network of the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandboxes
+  namespace: {{ .Values.runner.namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.egress.dnsNamespace }} } }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw } }
+      ports: [{ port: 8080, protocol: TCP }]
+    {{- if .Values.egress.privateHosts }}
+    - to:
+        {{- range .Values.egress.privateHosts }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      ports:
+        {{- range .Values.egress.privatePorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+    {{- end }}
+    {{- if .Values.egress.internet }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toJson .Values.egress.exceptCidrs }}
+    {{- end }}

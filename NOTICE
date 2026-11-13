@@ -1,0 +1,30 @@
+Omnifleet
+Copyright 2026 The Omnifleet Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product deploys and builds on third-party software. Their notices follow.
+
+================================================================================
+Omnigent
+https://github.com/omnigent-ai/omnigent
+Copyright (2026) Databricks, Inc.
+Licensed under the Apache License, Version 2.0 (Apache-2.0).
+
+omnifleet deploys the upstream, unmodified Omnigent container images
+(ghcr.io/omnigent-ai/omnigent-server-kubernetes and ghcr.io/omnigent-ai/omnigent-host) at a pinned
+version (see chart/omnifleet/Chart.yaml appVersion) and builds a runner image FROM the upstream
+host image. The unmodified upstream LICENSE and NOTICE for that version are in
+third_party/omnigent/ and are copied into the images built from this repository under
+/licenses/omnigent/. Omnigent's own NOTICE lists the further components it contains.
+"Omnigent" is used only to name the upstream project; no endorsement by its authors is implied.
+
+================================================================================
+Other components the chart or images pull in at install/build time, under their own licences:
+  - PostgreSQL (PostgreSQL Licence)               postgres image
+  - nginx (BSD-2-Clause)                          sandbox gateway image
+  - opencode (MIT)                                installed into the runner image
+  - Claude Code (Anthropic commercial terms)      part of the upstream Omnigent host image. It is
+    proprietary software of Anthropic, PBC; it is not redistributed by this kit and its use is
+    governed by Anthropic's terms. Users bring their own Anthropic API key (or their own LiteLLM
+    endpoint); no subscription or account of the Omnifleet authors is ever included.

@@ -1,0 +1,6 @@
+site_name: Omnifleet
+site_description: Omnigent coding agents on your own Kubernetes cluster
+plugins:
+  - techdocs-core
+nav:
+  - Overview: index.md

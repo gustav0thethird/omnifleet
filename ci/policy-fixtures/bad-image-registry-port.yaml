@@ -1,0 +1,12 @@
+# "registry:5000/repo" has a registry port but no tag: it must be rejected.
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-port-no-tag, namespace: factory-sandboxes }
+spec:
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true }
+  containers:
+    - name: c
+      image: registry.example.com:5000/x/runner
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { limits: { cpu: "1", memory: 1Gi } }

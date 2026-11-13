@@ -1,0 +1,45 @@
+{{- if .Values.board.enabled }}
+{{- $b := .Values.board -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: factory-board
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+data:
+  BOARD_DB: /data/board.db
+  BOARD_PORT: "8080"
+  BOARD_POLL_SECONDS: {{ $b.pollSeconds | quote }}
+  OMNIGENT_URL: http://omnigent.{{ .Release.Namespace }}.svc.cluster.local
+  OMNIGENT_ACT_AS: {{ $b.actAs | quote }}
+  OMNIGENT_AUTH_MODE: {{ .Values.omnigent.auth.mode | quote }}
+  OMNIGENT_AUTH_HEADER: {{ include "omnifleet.authHeader" . | quote }}
+  # Where sandboxes reach the board: only through the header-stripping gateway.
+  BOARD_AGENT_URL: http://omnigent-sandbox-gw.{{ .Release.Namespace }}.svc.cluster.local/board
+  BOARD_GIT_PROVIDER: {{ $b.git.provider | quote }}
+  BOARD_GIT_WEB: {{ $b.git.web | trimSuffix "/" | quote }}
+  BOARD_GIT_API: {{ $b.git.api | quote }}
+  BOARD_REVIEWER: {{ $b.git.reviewer | quote }}
+  BOARD_REPO_ALLOW: {{ $b.repoAllow | quote }}
+  BOARD_REPO_DENY: {{ $b.repoDeny | quote }}
+  BOARD_REVIEW_ENABLED: {{ $b.review.enabled | ternary "1" "0" | quote }}
+  BOARD_REVIEW_FORMAT: {{ $b.review.format | quote }}
+  BOARD_REVIEW_BASE_URL: {{ $b.review.baseUrl | default (ternary .Values.credentials.litellm.baseUrl "" (eq $b.review.format "openai")) | quote }}
+  BOARD_REVIEW_MODEL: {{ $b.review.model | quote }}
+  BOARD_AUTOMERGE: {{ $b.automerge.enabled | ternary "1" "0" | quote }}
+  BOARD_AUTOMERGE_GATE_ARGO: {{ $b.automerge.gateApps | ternary "1" "0" | quote }}
+  BOARD_DEPLOY_CHECKS: {{ toJson $b.deployChecks.targets | quote }}
+  BOARD_DEPLOY_WAIT_MS: {{ mul $b.deployChecks.waitMinutes 60000 | quote }}
+  BOARD_ARGO_NAMESPACE: {{ $b.deployChecks.argo.namespace | quote }}
+  BOARD_BRANCH_PREFIX: {{ $b.branchPrefix | quote }}
+  BOARD_POST_MERGE_IGNORE_JOBS: {{ $b.postMergeIgnoreJobs | quote }}
+  BOARD_REVIEW_RULES: {{ $b.review.rules | quote }}
+  {{- range $k, $v := $b.extraEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+  BOARD_MAX_ATTEMPTS: {{ $b.limits.maxAttempts | quote }}
+  BOARD_MAX_RUNNING: {{ $b.limits.maxRunning | quote }}
+  BOARD_PER_REPO: {{ $b.limits.perRepo | quote }}
+  BOARD_MAX_COST_USD: {{ $b.limits.maxCostUsd | quote }}
+  BOARD_RUN_TIMEOUT_MS: {{ mul $b.limits.runTimeoutMinutes 60000 | quote }}
+{{- end }}

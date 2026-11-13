@@ -1,0 +1,102 @@
+# Code quality and security (shared ci-templates action), the PR description check, unit tests, the
+# chart render matrix, Kyverno policy tests, attribution and site-content checks, and a full install
+# on a fresh kind cluster. On main the board and runner images go to ghcr.io tagged with the commit;
+# releases are cut by release.yml. Bump the ci-templates tag in every `uses:` line together.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v3.16.3
+  KUBECONFORM_VERSION: "0.7.0"
+  KYVERNO_CLI_VERSION: "1.14.4"
+  KYVERNO_CLI_SHA256: "1a76da4c21e39fa869e1363c661e19f1c0b7d71980b40c9e1b01a6196563012b"
+
+jobs:
+  # gitleaks, semgrep, trivy, ruff, vulture (unused code; allowlist in ci/vulture-allowlist.py),
+  # shellcheck, hadolint, yamllint. Fails on findings.
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gustav0thethird/ci-templates/github/quality@v1.0.0
+        with:
+          vulture-min-confidence: "60"
+
+  # Every section of .github/pull_request_template.md filled in, a change type and a component
+  # ticked, the whole checklist ticked, and any [release:...] token in the title well formed.
+  pr-description:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: gustav0thethird/ci-templates/github/mr-checks@v1.0.0
+        with:
+          sections: "Summary,Why,Ticket,Change type,Components,Operational impact,Implementation plan,Testing,Backout plan,Breaking changes,Checklist"
+          one-of: "Change type,Components"
+
+  unit-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: cd services/board && python3 -m unittest discover -s tests -t . -v
+      - run: python3 -m unittest discover -s tests -v
+
+  chart-validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: "${{ env.HELM_VERSION }}" }
+      - run: curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | sudo tar xz -C /usr/local/bin kubeconform
+      - run: ci/render-matrix.sh
+
+  kyverno-policies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: "${{ env.HELM_VERSION }}" }
+      - run: |
+          curl -sSfL -o /tmp/kyverno.tgz "https://github.com/kyverno/kyverno/releases/download/v${KYVERNO_CLI_VERSION}/kyverno-cli_v${KYVERNO_CLI_VERSION}_linux_x86_64.tar.gz"
+          echo "${KYVERNO_CLI_SHA256}  /tmp/kyverno.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/kyverno.tgz -C /usr/local/bin kyverno
+      - run: ci/policy-test.sh
+
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ci/check-attribution.sh
+      # SITE_PATTERNS is an optional repository secret (one regex per line). Forks and PRs from forks
+      # don't see it, so there the check skips itself.
+      - run: ci/check-no-site-content.sh
+        env:
+          SITE_PATTERNS: ${{ secrets.SITE_PATTERNS }}
+
+  kind-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    needs: [unit-tests, chart-validate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: "${{ env.HELM_VERSION }}" }
+      - uses: helm/kind-action@v1
+        with: { install_only: true, version: v0.25.0 }
+      - run: ci/kind-install.sh
+
+  images:
+    if: github.event_name == 'push'
+    needs: [quality, unit-tests, checks]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish.yml

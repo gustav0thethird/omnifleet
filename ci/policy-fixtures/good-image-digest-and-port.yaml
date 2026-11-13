@@ -1,0 +1,16 @@
+# A registry port WITH a tag, and a digest-pinned image, are both fine.
+apiVersion: v1
+kind: Pod
+metadata: { name: good-port-tag, namespace: factory-sandboxes }
+spec:
+  securityContext: { runAsNonRoot: true }
+  initContainers:
+    - name: i
+      image: registry.example.com:5000/x/init@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { limits: { cpu: "1", memory: 1Gi } }
+  containers:
+    - name: c
+      image: registry.example.com:5000/x/runner:1.0
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { limits: { cpu: "1", memory: 1Gi } }

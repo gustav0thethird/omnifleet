@@ -1,0 +1,17 @@
+line-length = 160
+extend-exclude = ["third_party"]
+
+[lint]
+# pyflakes (F) catches unused imports (F401) and unused variables (F841); bugbear (B) catches
+# late-bound loop variables and over-broad exception asserts; I keeps imports sorted.
+select = ["E", "F", "W", "B", "I", "SIM115"]
+# The code favours short one-line statements and small lambdas in tests.
+ignore = ["E701", "E702", "E731"]
+
+[lint.per-file-ignores]
+# Prompt templates sent to models: their line breaks are part of the prompt.
+"services/board/omnifleet_board/factory.py" = ["E501"]
+"services/board/omnifleet_board/review.py" = ["E501"]
+
+[format]
+quote-style = "double"

@@ -1,0 +1,6 @@
+extends: relaxed
+ignore: |
+  chart/omnifleet/templates/
+rules:
+  # CI scripts and chart descriptions run long; readability is judged in review, not by a column count.
+  line-length: disable

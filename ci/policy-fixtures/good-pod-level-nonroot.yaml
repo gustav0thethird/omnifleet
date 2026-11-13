@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata: { name: good2, namespace: factory-sandboxes }
+spec:
+  securityContext: { runAsNonRoot: true }
+  containers:
+    - name: c
+      image: registry.example.com/x/runner:1.0
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, privileged: false }
+      resources: { limits: { cpu: "1", memory: 1Gi } }

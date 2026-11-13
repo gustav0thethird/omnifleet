@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Factory board</title>
+<style>
+:root{color-scheme:light dark;--b:#8884;--m:#888}
+body{font:14px/1.4 system-ui,sans-serif;margin:0;padding:1rem;max-width:1400px;margin:auto}
+header{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}h1{font-size:1.2rem;margin:0}
+.cols{display:grid;grid-template-columns:repeat(6,minmax(170px,1fr));gap:.5rem;margin-top:1rem;overflow-x:auto}
+.col{border:1px solid var(--b);border-radius:6px;padding:.4rem;min-height:6rem}.col h2{font-size:.8rem;text-transform:uppercase;color:var(--m);margin:.1rem 0 .4rem}
+.card{border:1px solid var(--b);border-radius:5px;padding:.4rem;margin-bottom:.4rem;cursor:pointer}.card small{color:var(--m)}.card.blocked{border-color:#c33}
+button,input,select,textarea{font:inherit}textarea{width:100%;min-height:5rem}input,select{max-width:100%}
+#detail{border:1px solid var(--b);border-radius:6px;padding:.8rem;margin-top:1rem}.c{border-top:1px solid var(--b);padding:.3rem 0;white-space:pre-wrap}
+.pill{border:1px solid var(--b);border-radius:9px;padding:0 .5rem;font-size:.8rem}
+</style></head><body>
+<header><h1>Factory board</h1><span id="health" class="pill">…</span>
+<button id="new">New ticket</button><button id="tok">Set token</button></header>
+<div class="cols" id="cols"></div><div id="detail" hidden></div>
+<script>
+const S=['backlog','todo','in_progress','in_review','done','cancelled'];
+let token=localStorage.getItem('board_token')||'';
+const $=(s)=>document.querySelector(s);
+const esc=(t)=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path,opt={}){const r=await fetch('api/'+path,{...opt,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:opt.body&&JSON.stringify(opt.body)});
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
+async function load(){
+ try{const h=await api('status');$('#health').textContent=`omnigent ${h.omnigent?'ok':'DOWN'} · git ${h.git?'ok':'DOWN'} · review ${h.review_model?'on':'off'} · automerge ${h.automerge?'on':'off'}`}catch(e){$('#health').textContent=String(e.message)}
+ let items=[];try{items=await api('issues')}catch(e){}
+ $('#cols').innerHTML=S.map(s=>`<div class="col"><h2>${s.replace('_',' ')}</h2>${items.filter(i=>i.status===s).map(i=>`<div class="card ${i.blocked?'blocked':''}" data-k="${esc(i.key)}"><b>${esc(i.key)}</b> ${esc(i.title)}<br><small>${esc(i.type)} · ${esc(i.repo||'no repo')}${i.blocked?' · blocked':''}</small></div>`).join('')}</div>`).join('');
+ document.querySelectorAll('.card').forEach(c=>c.onclick=()=>show(c.dataset.k));}
+async function show(k){const i=await api('issues/'+k);const d=$('#detail');d.hidden=false;
+ d.innerHTML=`<h3>${esc(i.key)} ${esc(i.title)}</h3><p>${esc(i.status)} · ${esc(i.repo||'no repo')} ${i.mr_url?`· <a href="${esc(i.mr_url)}" rel="noopener">merge request</a>`:''}</p><pre style="white-space:pre-wrap">${esc(i.description)}</pre>
+ <p><button id="b">Build (queue an agent run)</button> <select id="st">${S.map(s=>`<option ${s===i.status?'selected':''}>${s}</option>`).join('')}</select> <button id="mv">Move</button></p>
+ <p>Runs: ${i.runs.map(r=>`#${r.attempt} ${esc(r.status)}${r.error?' ('+esc(r.error)+')':''}`).join(', ')||'none'}</p>
+ <h4>Comments</h4>${i.comments.map(c=>`<div class="c"><b>${esc(c.author)}</b> <small>${new Date(c.created_at).toLocaleString()}</small>\n${esc(c.body)}</div>`).join('')}
+ <textarea id="cb" placeholder="Comment, or feedback for the next attempt"></textarea><p><button id="cm">Comment</button> <button id="fb">Request changes (queue build with this feedback)</button></p><p id="err" style="color:#c33"></p>`;
+ const go=(f)=>async()=>{try{await f();await show(k);await load()}catch(e){$('#err').textContent=e.message}};
+ $('#b').onclick=go(()=>api(`issues/${k}/build`,{method:'POST',body:{}}));
+ $('#mv').onclick=go(()=>api('issues/'+k,{method:'PATCH',body:{status:$('#st').value}}));
+ $('#cm').onclick=go(()=>api(`issues/${k}/comments`,{method:'POST',body:{body:$('#cb').value}}));
+ $('#fb').onclick=go(()=>api(`issues/${k}/build`,{method:'POST',body:{feedback:$('#cb').value}}));}
+$('#tok').onclick=()=>{token=prompt('Board admin token')||'';localStorage.setItem('board_token',token);load()};
+$('#new').onclick=async()=>{const title=prompt('Title');if(!title)return;const repo=prompt('Repository (group/project)')||undefined;const description=prompt('What should the agent do?')||'';
+ try{await api('issues',{method:'POST',body:{title,repo,description}});load()}catch(e){alert(e.message)}};
+if(!token)$('#tok').click();load();setInterval(load,20000);
+</script></body></html>

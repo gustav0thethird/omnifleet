@@ -1,0 +1,195 @@
+# omnifleet: every site-specific setting lives here. Nothing is baked in.
+# Required from you: model access (credentials.anthropic or credentials.litellm),
+# a Git token for the agents (credentials.git.token), and the board settings
+# marked REQUIRED. Everything else has a working default.
+
+omnigent:
+  # Upstream Omnigent, pinned. Apache-2.0: see third_party/omnigent/{LICENSE,NOTICE}.
+  server:
+    image: ghcr.io/omnigent-ai/omnigent-server-kubernetes:v0.20.0
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits: { cpu: "1", memory: 1Gi }
+    artifactsSize: 10Gi
+    storageClass: ""            # empty: the cluster default (k3s: local-path, RKE2: whatever you install)
+    features: ""                # OMNIGENT_FEATURES
+  auth:
+    # header: identity comes from a header set by YOUR SSO proxy (oauth2-proxy,
+    #         Cloudflare Access, ...). The server trusts it, so only the proxy,
+    #         the board and the sandbox gateway may reach the server (NetworkPolicy
+    #         enforces that). Right for the quickstart (no ingress) and for any
+    #         deployment behind a proxy you trust.
+    # oidc:   Omnigent logs users in against your IdP. Needs HTTPS and the
+    #         omnigent.auth.oidc.* settings.
+    # Not offered: Omnigent's built-in "accounts" login, which upstream documents
+    # as incompatible with managed sandbox runners.
+    mode: header
+    header: X-Forwarded-Email
+    oidc:
+      issuer: ""                # e.g. https://gitlab.example.com
+      clientId: ""
+      clientSecret: ""
+      existingSecret: ""        # Secret with OMNIGENT_OIDC_CLIENT_ID / OMNIGENT_OIDC_CLIENT_SECRET
+      redirectUri: ""           # https://<ingress.host>/auth/callback
+      allowedDomains: ""
+  # Identities registered in Omnigent after install. Header mode never creates a
+  # user row by itself, and the scheduler refuses to run work for a user without
+  # one, so list every identity that creates work through the API (board.actAs
+  # is added automatically).
+  users: []                     # - { email: you@example.com, admin: true }
+
+postgres:
+  image: postgres:16.6-alpine
+  size: 5Gi
+  storageClass: ""
+  # Use your own database instead of the bundled one:
+  external:
+    enabled: false
+    existingSecret: ""          # Secret with DATABASE_URL (postgresql+psycopg://...) and password
+
+runner:
+  namespace: factory-sandboxes
+  # Runner (sandbox) image: build it from images/runner (or use the published one, see guides/install.md) and
+  # set your registry here, or use the upstream image unmodified with the default rules.
+  image: ghcr.io/omnigent-ai/omnigent-host:v0.20.0
+  imagePullSecrets: []          # names of pull Secrets that already exist in runner.namespace
+  resources:
+    requests: { cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi }
+    limits: { cpu: "2", memory: 3Gi, ephemeral-storage: 8Gi }
+  homeSizeLimit: 6Gi
+  podReadyTimeoutS: 300
+  keepWarmS: 600
+  # Total the sandboxes may take from the cluster (ResourceQuota in runner.namespace).
+  quota:
+    pods: "3"
+    limitsCpu: "6"
+    limitsMemory: 9Gi
+    requestsEphemeralStorage: 6Gi
+    limitsEphemeralStorage: 24Gi
+  # Backstop: a CronJob deletes sandbox Jobs nothing ended. Upstream caps a Job at a
+  # fixed 7 days, and keep_warm_s only stops the runner process.
+  reaper:
+    maxAgeS: 21600
+    orphanMinAgeS: 900
+    schedule: "*/10 * * * *"
+    image: ""                   # default: omnigent.server.image
+  # Optional git URL rewrite for sandboxes (for example a Git server reachable under
+  # a different address from inside the cluster). Leave empty if not needed.
+  gitRewrite: { from: "", to: "" }
+
+# Your keys. Never commit a filled-in copy of this file: pass them with
+# --set / --set-file, a values file outside the repo, or point existingSecret at a
+# Secret you manage (sealed-secrets, External Secrets, SOPS...).
+credentials:
+  # existingSecret: a Secret in runner.namespace that you create yourself. It is
+  # used as-is (keys: ANTHROPIC_API_KEY and/or LITELLM_API_KEY, GIT_TOKEN, GIT_USERNAME...).
+  existingSecret: ""
+  anthropic:
+    apiKey: ""                  # Anthropic API key for Claude Code
+    baseUrl: ""                 # optional: a LiteLLM / gateway endpoint that speaks the Anthropic API
+  litellm:
+    baseUrl: ""                 # OpenAI-compatible LiteLLM endpoint, used by the opencode harness
+    apiKey: ""
+  git:
+    # The agents' token. GitLab: group/project access token, Developer role, scopes api +
+    # write_repository (Developers cannot push to protected branches, which is the point).
+    # GitHub: fine-grained token with contents:write and pull_requests:write on chosen repos only.
+    # Prefer a short-lived or rotated token (docs/security.md).
+    token: ""
+    username: oauth2            # GitLab: oauth2. GitHub: x-access-token
+  extraEnv: {}                  # any other variable the harnesses read, e.g. OPENAI_API_KEY
+
+gateway:
+  # Runners dial back through this proxy, which drops identity headers so an agent
+  # cannot impersonate a user against the header-auth server.
+  image: nginxinc/nginx-unprivileged:1.27.3-alpine
+
+board:
+  enabled: true
+  image: ""                     # REQUIRED: <registry>/omnifleet-board:<tag> (see guides/install.md)
+  imagePullSecrets: []
+  # Always one replica (SQLite on a ReadWriteOnce volume); not configurable.
+  storageSize: 1Gi
+  storageClass: ""
+  # The identity (email) the board uses in Omnigent. REQUIRED.
+  actAs: ""
+  # Admin API/UI token. Empty: generated once and kept across upgrades
+  # (kubectl get secret factory-board -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d).
+  adminToken: ""
+  git:
+    provider: gitlab            # gitlab | github
+    web: ""                     # REQUIRED: https://gitlab.com, https://gitlab.example.com or https://github.com
+    api: ""                     # empty: derived (<web>/api/v4 for GitLab, https://api.github.com for GitHub)
+    token: ""                   # REQUIRED unless board.existingSecret. Needs to open/merge MRs and read pipelines.
+    reviewer: ""                # username added as reviewer on approved merge requests (optional)
+  # Which repositories agents may change, as comma-separated globs ("group/**"). Deny wins.
+  repoAllow: ""                 # REQUIRED in practice: empty allows nothing
+  repoDeny: ""
+  # AI review of every merge request before a human sees it. Uses your own model.
+  review:
+    enabled: true
+    format: anthropic           # anthropic | openai (LiteLLM and most gateways speak openai)
+    baseUrl: ""                 # empty: https://api.anthropic.com
+    apiKey: ""                  # empty: falls back to credentials.anthropic.apiKey / credentials.litellm.apiKey
+    model: ""                   # REQUIRED when review.enabled, e.g. a Claude model id or your LiteLLM alias
+    rules: ""                   # extra rules for the reviewer, free text (commit hygiene, house conventions)
+  automerge:
+    enabled: false              # opt in. Merges only after CI is green on the exact head and the review approved.
+    gateApps: false             # Argo CD only: hold merges while a previously healthy Argo app is unhealthy
+  deployChecks:
+    # {"group/repo": [{"workload": "myapp", "namespace": "myapp", "url": "/healthz", "argoApp": "myapp"}]}
+    # Verified after the merge: rollout complete, optional smoke URL 2xx, optional Argo CD app Synced+Healthy.
+    targets: {}
+    waitMinutes: 30
+    # The board gets read-only access to these namespaces' workloads (and Argo CD apps) only.
+    readNamespaces: []
+    argo: { enabled: false, namespace: argocd }
+  branchPrefix: "feature/"
+  # Default-branch jobs whose failure says nothing about the merged code (documentation or mirror jobs).
+  postMergeIgnoreJobs: ""       # comma-separated job names
+  notify:
+    webhook: ""                 # Slack/Teams-style incoming webhook; receives {"text": "..."} when a ticket needs a person
+  extraEnv: {}                  # any other BOARD_* / OMNIGENT_* variable for the board
+  limits:
+    maxAttempts: 3
+    maxRunning: 2
+    perRepo: 1
+    maxCostUsd: 5
+    runTimeoutMinutes: 180
+  pollSeconds: 60
+  existingSecret: ""            # Secret with BOARD_ADMIN_TOKEN and BOARD_GIT_TOKEN (and BOARD_REVIEW_API_KEY)
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+# Optional. Without it the UI/API are reachable by port-forward only (see docs/quickstart.md).
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}               # put your auth-proxy and cert-manager annotations here
+  tls: { enabled: false, secretName: "" }
+  # Which pods are the ingress controller (NetworkPolicy allows them to reach the server/board).
+  controller:
+    namespace: ingress-nginx
+    podLabels: { app.kubernetes.io/name: ingress-nginx }
+
+# Other pods that may call the Omnigent API directly with an identity header.
+apiClients: []                  # - { namespace: x, podLabels: { app: y } }
+
+egress:
+  # CIDRs of private Git servers sandboxes may reach, in addition to the internet.
+  privateHosts: []
+  internet: true
+  # Ports to those private hosts.
+  privatePorts: [80, 443]
+  # Block link-local / metadata and private ranges for the internet rule.
+  exceptCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]
+  # Where DNS lives (namespace label kubernetes.io/metadata.name).
+  dnsNamespace: kube-system
+
+# Kyverno admission policies (needs Kyverno installed): see docs/security.md.
+policies:
+  kyverno:
+    enabled: false
+    validationFailureAction: Audit   # Audit first; flip to Enforce once clean

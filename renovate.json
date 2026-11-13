@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "description": "Every ci-templates action moves to the same tag in one PR",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["gustav0thethird/ci-templates"],
+      "groupName": "ci-templates"
+    },
+    {
+      "description": "Omnigent is pinned in several places (chart, values, runner Dockerfile, third_party notices): upgrade it by hand",
+      "matchPackageNames": ["/omnigent/"],
+      "enabled": false
+    }
+  ]
+}

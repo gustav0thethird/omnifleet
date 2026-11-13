@@ -1,0 +1,44 @@
+# The address runners dial back to. It forwards to the server but drops every identity
+# header first, so code running in a sandbox cannot present itself as a user to the
+# header-auth server (runners authenticate with their per-launch token instead).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: omnigent-sandbox-gw
+  namespace: {{ .Release.Namespace }}
+data:
+  default.conf: |
+    map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+    server {
+      listen 8080;
+      client_max_body_size 100m;
+      {{- if .Values.board.enabled }}
+      # The one board endpoint agents may call: their own ticket, with the per-run
+      # token from their prompt (the board checks it). Nothing else of the board
+      # is reachable from a sandbox.
+      location = /board {
+        limit_except POST { deny all; }
+        proxy_pass http://factory-board.{{ .Release.Namespace }}.svc.cluster.local/api/agent;
+        proxy_set_header Host factory-board.{{ .Release.Namespace }}.svc.cluster.local;
+        proxy_set_header {{ include "omnifleet.authHeader" . }} "";
+        proxy_set_header X-Forwarded-Email "";
+        proxy_set_header X-Auth-Request-Email "";
+        client_max_body_size 64k;
+      }
+      {{- end }}
+      location / {
+        proxy_pass http://omnigent.{{ .Release.Namespace }}.svc.cluster.local:80;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host omnigent-sandbox-gw.{{ .Release.Namespace }}.svc.cluster.local;
+        proxy_set_header {{ include "omnifleet.authHeader" . }} "";
+        proxy_set_header X-Forwarded-Email "";
+        proxy_set_header X-Forwarded-User "";
+        proxy_set_header X-Auth-Request-User "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+      }
+    }

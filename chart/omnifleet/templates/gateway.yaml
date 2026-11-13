@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: omnigent-sandbox-gw
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox-gw
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw }
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/gateway-config.yaml") . | sha256sum | trunc 16 }}
+    spec:
+      containers:
+        - name: nginx
+          image: {{ .Values.gateway.image }}
+          ports: [{ containerPort: 8080, name: http }]
+          volumeMounts: [{ name: conf, mountPath: /etc/nginx/conf.d }]
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+      volumes:
+        - name: conf
+          configMap: { name: omnigent-sandbox-gw }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: omnigent-sandbox-gw
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: sandbox-gw }
+  ports: [{ name: http, port: 80, targetPort: http }]

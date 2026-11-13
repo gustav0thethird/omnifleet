@@ -1,0 +1,10 @@
+# Omits automountServiceAccountToken: the policy's mutate rule sets it to false at admission.
+apiVersion: v1
+kind: Pod
+metadata: { name: unset, namespace: factory-sandboxes }
+spec:
+  containers:
+    - name: c
+      image: registry.example.com/x/runner:1.0
+      securityContext: { runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, privileged: false }
+      resources: { limits: { cpu: "1", memory: 1Gi } }

@@ -1,0 +1,37 @@
+{{- if .Values.ingress.enabled }}
+# One host: / is Omnigent, /factory/ is the board UI/API. The board serves itself under the
+# /factory prefix (it strips it, its UI uses relative URLs), so no rewrite annotation is needed;
+# ci/kind-install.sh checks this through a real ingress-nginx. Put your SSO proxy and TLS
+# issuer annotations in ingress.annotations. In header mode the proxy MUST set the
+# identity header and strip any client-supplied copy.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: omnigent
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ required "ingress.host is required" .Values.ingress.host }}]
+      secretName: {{ .Values.ingress.tls.secretName | default "omnigent-tls" }}
+  {{- end }}
+  rules:
+    - host: {{ required "ingress.host is required" .Values.ingress.host }}
+      http:
+        paths:
+          {{- if .Values.board.enabled }}
+          - path: /factory
+            pathType: Prefix
+            backend: { service: { name: factory-board, port: { number: 80 } } }
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: omnigent, port: { number: 80 } } }
+{{- end }}

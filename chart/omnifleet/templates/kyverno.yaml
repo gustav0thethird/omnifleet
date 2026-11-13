@@ -1,0 +1,143 @@
+{{- if .Values.policies.kyverno.enabled }}
+# Guard rails for the sandbox namespace, enforced at admission (independent of Pod Security
+# Admission, which the namespace also uses). Start in Audit, read the reports, then Enforce.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: factory-sandbox-hardening
+  annotations:
+    policies.kyverno.io/title: Factory sandbox hardening
+    policies.kyverno.io/description: Runner pods may not be privileged, run as root, share host namespaces, mount host paths, or keep a ServiceAccount token.
+spec:
+  validationFailureAction: {{ .Values.policies.kyverno.validationFailureAction }}
+  background: true
+  rules:
+    - name: no-privileged-or-host
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      validate:
+        message: "sandbox pods must not use host namespaces, hostPath volumes or privileged containers"
+        pattern:
+          spec:
+            =(hostNetwork): "false"
+            =(hostPID): "false"
+            =(hostIPC): "false"
+            =(volumes):
+              - X(hostPath): "null"
+            =(initContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+    - name: run-as-non-root
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      validate:
+        message: "sandbox pods must run as non-root (set runAsNonRoot on the pod or on every container)"
+        anyPattern:
+          - spec:
+              securityContext:
+                runAsNonRoot: true
+          - spec:
+              containers:
+                - securityContext:
+                    runAsNonRoot: true
+    - name: no-escalation-drop-all
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      validate:
+        message: "sandbox containers must drop ALL capabilities and forbid privilege escalation"
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]
+    # Kubernetes only injects the token when the pod does not opt out, so the opt-out is set on the pod
+    # itself (the omnigent-runner ServiceAccount also has automountServiceAccountToken: false, but a pod
+    # spec that says true overrides it). Absent: set false. Present and true: rejected below.
+    - name: default-no-service-account-token
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      mutate:
+        patchStrategicMerge:
+          spec:
+            +(automountServiceAccountToken): false
+    - name: no-service-account-token
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      validate:
+        message: "sandbox pods must set automountServiceAccountToken: false and carry no projected ServiceAccount token (a sandbox gets no Kubernetes API access)"
+        pattern:
+          spec:
+            automountServiceAccountToken: false
+            =(volumes):
+              - X(projected): "null"
+    - name: resource-limits
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}] }
+      validate:
+        message: "sandbox containers must set CPU and memory limits"
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  limits:
+                    cpu: "?*"
+                    memory: "?*"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: factory-pinned-images
+  annotations:
+    policies.kyverno.io/title: Factory images must be pinned
+    policies.kyverno.io/description: The factory's own workloads and sandboxes must carry an explicit version tag or digest, not latest.
+spec:
+  validationFailureAction: {{ .Values.policies.kyverno.validationFailureAction }}
+  background: true
+  rules:
+    # An image reference is pinned when its LAST path segment carries a tag ("repo:1.2") or it has a
+    # digest ("repo@sha256:..."). A port in the registry host ("registry:5000/repo") is not a tag, so a
+    # plain "*:*" glob is not enough: the regex below looks only at the final segment.
+    - name: require-tag
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}, {{ .Release.Namespace }}] }
+      validate:
+        message: "images must carry an explicit version tag or digest (a registry port is not a tag)"
+        foreach:
+{{- range $list := list "containers" "initContainers" "ephemeralContainers" }}
+          - list: request.object.spec.{{ $list }}[]
+            deny:
+              conditions:
+                all:
+                  - key: {{ `"{{ regex_match('^([^@]*/)?[^/@:]+(:[^/@:]+)?@sha256:[a-f0-9]{64}$|^([^@]*/)?[^/@:]+:[^/@:]+$', '{{ element.image }}') }}"` }}
+                    operator: Equals
+                    value: false
+{{- end }}
+    - name: no-latest
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: [{{ .Values.runner.namespace }}, {{ .Release.Namespace }}] }
+      validate:
+        message: "images must not use the latest tag"
+        foreach:
+{{- range $list := list "containers" "initContainers" "ephemeralContainers" }}
+          - list: request.object.spec.{{ $list }}[]
+            deny:
+              conditions:
+                all:
+                  - key: {{ `"{{ regex_match('^([^@]*/)?[^/@:]+:latest$', '{{ element.image }}') }}"` }}
+                    operator: Equals
+                    value: true
+{{- end }}
+{{- end }}

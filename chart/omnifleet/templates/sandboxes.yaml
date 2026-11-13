@@ -1,0 +1,64 @@
+# Runner Pods live in their own namespace: the server may only create Jobs, Pods and
+# per-launch Secrets there (upstream least-privilege Role), and the runners themselves
+# get no Kubernetes API token at all.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.runner.namespace }}
+  labels:
+    app.kubernetes.io/name: omnigent
+    app.kubernetes.io/component: runner
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: omnigent-runner
+  namespace: {{ .Values.runner.namespace }}
+  labels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: runner }
+automountServiceAccountToken: false
+{{- with .Values.runner.imagePullSecrets }}
+imagePullSecrets:
+  {{- range . }}
+  - name: {{ . }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: omnigent-sandbox-manager
+  namespace: {{ .Values.runner.namespace }}
+rules:
+  - { apiGroups: [batch], resources: [jobs], verbs: [create, get, delete] }
+  - { apiGroups: [agents.x-k8s.io], resources: [sandboxes], verbs: [create, get, patch, delete] }
+  - { apiGroups: [""], resources: [pods], verbs: [create, list, get, delete] }
+  - { apiGroups: [""], resources: [pods/log], verbs: [get] }
+  - { apiGroups: [""], resources: [secrets], verbs: [create, delete] }
+  - { apiGroups: [""], resources: [events], verbs: [list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: omnigent-sandbox-manager
+  namespace: {{ .Values.runner.namespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: omnigent-sandbox-manager }
+subjects:
+  - { kind: ServiceAccount, name: omnigent-server, namespace: {{ .Release.Namespace }} }
+---
+# Bound what sandboxes can take from the cluster in total.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandboxes
+  namespace: {{ .Values.runner.namespace }}
+spec:
+  hard:
+    pods: {{ .Values.runner.quota.pods | quote }}
+    limits.cpu: {{ .Values.runner.quota.limitsCpu | quote }}
+    limits.memory: {{ .Values.runner.quota.limitsMemory | quote }}
+    requests.ephemeral-storage: {{ .Values.runner.quota.requestsEphemeralStorage | quote }}
+    limits.ephemeral-storage: {{ .Values.runner.quota.limitsEphemeralStorage | quote }}

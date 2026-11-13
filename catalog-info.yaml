@@ -1,0 +1,51 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: omnifleet
+  description: Omnigent coding agents on your own Kubernetes cluster - tickets in, merge requests out,
+    each agent in its own locked-down sandbox pod.
+  annotations:
+    backstage.io/techdocs-ref: dir:.
+    gitlab.com/project-slug: yditj/projects/ai/omnifleet
+  links:
+    - url: https://github.com/gustav0thethird/omnifleet
+      title: GitHub
+      icon: github
+  tags:
+    - ai
+    - agents
+    - kubernetes
+    - helm
+    - omnigent
+spec:
+  type: service
+  lifecycle: experimental
+  owner: yditj
+  system: ai
+  providesApis:
+    - omnifleet-board-api
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: omnifleet-board-api
+  description: The board's REST API (tickets, builds) and the agents' reporting endpoint
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: yditj
+  definition: |
+    openapi: 3.0.0
+    info: { title: Omnifleet board API, version: 1.0.0 }
+    paths:
+      /healthz: { get: { summary: Liveness, responses: { "200": { description: OK } } } }
+      /api/status: { get: { summary: Reachability of Omnigent and Git, run counts, responses: { "200": { description: OK } } } }
+      /api/issues:
+        get: { summary: List issues (status and project filters), responses: { "200": { description: OK } } }
+        post: { summary: Create an issue, responses: { "201": { description: Created } } }
+      /api/issues/{key}:
+        get: { summary: An issue with comments, history and runs, responses: { "200": { description: OK } } }
+        patch: { summary: Update editable fields, responses: { "200": { description: OK } } }
+      /api/issues/{key}/comments: { post: { summary: Comment, responses: { "201": { description: Created } } } }
+      /api/issues/{key}/build: { post: { summary: Queue a run (optional feedback), responses: { "200": { description: OK } } } }
+      /api/agent: { post: { summary: Agent progress report (per-run token), responses: { "200": { description: OK } } } }

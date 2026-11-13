@@ -1,0 +1,45 @@
+# After CI passes on main: if the merged PR's title carries [release:patch|minor|major], tag the next
+# version and create a GitHub release listing every PR merged since the last one (shared ci-templates
+# action), then publish the images and chart for it. PRs without a token are collected into the
+# next release's notes.
+name: release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      released: ${{ steps.cut.outputs.released }}
+      version: ${{ steps.cut.outputs.version }}
+    steps:
+      - id: cut
+        uses: gustav0thethird/ci-templates/github/release@v1.0.0
+        with:
+          sha: ${{ github.event.workflow_run.head_sha }}
+
+  publish:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+      ref: ${{ github.event.workflow_run.head_sha }}

@@ -1,0 +1,47 @@
+# Header auth trusts the identity header but never creates a users row (only the OIDC
+# callback does). The scheduler refuses to fire a task whose owner has no row, so the
+# identities that create work through the API (board.actAs and omnigent.users) are
+# upserted after every install/upgrade, with admin where listed.
+{{- $users := .Values.omnigent.users -}}
+{{- if and .Values.board.enabled .Values.board.actAs -}}
+{{- $users = append $users (dict "email" .Values.board.actAs "admin" true) -}}
+{{- end -}}
+{{- if and $users (not .Values.postgres.external.enabled) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: omnigent-register-users
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 20
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: omnigent, app.kubernetes.io/component: db-init }
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: register
+          image: {{ .Values.postgres.image }}
+          env:
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: omnigent-db, key: password } }
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h omnigent-postgres -q; do sleep 2; done
+              # The server creates its tables on first start: wait for them.
+              until psql -h omnigent-postgres -U omnigent -d omnigent -tAc "select 1 from users limit 1" >/dev/null 2>&1; do sleep 3; done
+              {{- range $users }}
+              psql -h omnigent-postgres -U omnigent -d omnigent -v ON_ERROR_STOP=1 -v email={{ .email | quote }} -v admin={{ .admin | default false }} <<'SQL'
+              INSERT INTO users (id, is_admin, created_at, workspace_id) VALUES (:'email', :admin, extract(epoch from now())::int, 0)
+              ON CONFLICT (workspace_id, id) DO UPDATE SET is_admin = users.is_admin OR EXCLUDED.is_admin;
+              SQL
+              {{- end }}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+{{- end }}

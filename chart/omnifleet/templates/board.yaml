@@ -1,0 +1,127 @@
+{{- if .Values.board.enabled }}
+{{- $b := .Values.board -}}
+{{- $secret := $b.existingSecret | default "factory-board" -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: factory-board
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: factory-board-data
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $b.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources: { requests: { storage: {{ $b.storageSize }} } }
+---
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: factory-board
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: board
+spec:
+  replicas: 1                    # fixed: SQLite on one RWO volume, more than one pod would fail to mount or corrupt the DB
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: factory-board }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: factory-board, app.kubernetes.io/component: board }
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/board-config.yaml") . | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: factory-board
+      {{- with $b.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: board
+          image: {{ required "board.image is required (build images/board with CI or your own registry)" $b.image }}
+          ports: [{ containerPort: 8080, name: http }]
+          envFrom:
+            - configMapRef: { name: factory-board }
+            - secretRef: { name: {{ $secret }} }
+          {{- if eq .Values.omnigent.auth.mode "oidc" }}
+          env:
+            - name: OMNIGENT_SESSION_SECRET
+              valueFrom: { secretKeyRef: { name: omnigent-session, key: OMNIGENT_OIDC_COOKIE_SECRET } }
+          {{- end }}
+          volumeMounts: [{ name: data, mountPath: /data }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml $b.resources | nindent 12 }}
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 10, periodSeconds: 30 }
+          readinessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 3, periodSeconds: 10 }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: factory-board-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: factory-board
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/name: factory-board }
+  ports: [{ name: http, port: 80, targetPort: http }]
+{{- /* Read-only access for deploy checks, only to the namespaces listed. */}}
+{{- range $b.deployChecks.readNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: factory-board-deploy-check
+  namespace: {{ . }}
+rules:
+  - { apiGroups: [apps], resources: [deployments, replicasets], verbs: [get, list] }
+  - { apiGroups: [""], resources: [pods, events], verbs: [get, list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: factory-board-deploy-check
+  namespace: {{ . }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: factory-board-deploy-check }
+subjects:
+  - { kind: ServiceAccount, name: factory-board, namespace: {{ $.Release.Namespace }} }
+{{- end }}
+{{- if $b.deployChecks.argo.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: factory-board-argo-read
+  namespace: {{ $b.deployChecks.argo.namespace }}
+rules:
+  - { apiGroups: [argoproj.io], resources: [applications], verbs: [get, list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: factory-board-argo-read
+  namespace: {{ $b.deployChecks.argo.namespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: factory-board-argo-read }
+subjects:
+  - { kind: ServiceAccount, name: factory-board, namespace: {{ .Release.Namespace }} }
+{{- end }}
+{{- end }}

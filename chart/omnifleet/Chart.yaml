@@ -1,0 +1,12 @@
+apiVersion: v2
+name: omnifleet
+description: AI software Omnifleet. Omnigent (Apache-2.0, pinned) running coding agents in sandboxed Kubernetes pods, plus a small board/factory service that turns tickets into reviewed, optionally auto-merged merge requests.
+type: application
+version: 0.1.0
+# Version of the bundled upstream Omnigent. Keep in step with omnigent.server.image
+# and runner.image build arg (images/runner/Dockerfile) in values.yaml.
+appVersion: "v0.20.0"
+keywords: [ai, agents, gitops, ci, omnigent]
+annotations:
+  # Attribution required by the Apache-2.0 licence of the bundled component.
+  omnigent/licence: Apache-2.0, see third_party/omnigent/LICENSE and NOTICE
