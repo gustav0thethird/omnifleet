@@ -1,10 +1,13 @@
-# Standardised yditj CI (yditj/ci-templates v1.0.0): MR description check, code quality, AI
+# Standardised yditj CI (yditj/ci-templates v2.0.0): MR description check, code quality, AI
 # documentation (multi-page MkDocs in docs/ + the Backstage catalog, self-merging), FF-only mirror
 # of branches and tags to GitHub, and title-driven releases ([release:patch|minor|major] in the MR
 # title; needs RELEASE_TOKEN). Tests, images and the chart run on GitHub Actions (.github/workflows/).
+# Stages: .pre (MR description) -> lint -> test -> security -> build -> deploy -> docs -> mirror -> .post
+# (release), declared by the templates. Add your own jobs to these stages; if this file ever declares
+# its own `stages:`, it must keep all of these names in this order.
 include:
   - project: yditj/ci-templates
-    ref: v1.0.0
+    ref: v2.0.0
     file:
       - gitlab/mr-checks.yml
       - gitlab/quality.yml
@@ -13,5 +16,5 @@ include:
       - gitlab/release.yml
 
 # The templates fetch their scripts from ci-templates `main` (each job sets CI_TEMPLATES_REF, and a
-# job's own variables beat these global ones). To pin the scripts too, set CI_TEMPLATES_REF=v1.0.0
+# job's own variables beat these global ones). To pin the scripts too, set CI_TEMPLATES_REF=v2.0.0
 # as a project CI/CD variable, which outranks the job's.
