@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: gustav0thethird/ci-templates/github/quality@v1.0.0
+      - uses: gustav0thethird/ci-templates/github/quality@v2.0.0
         with:
           vulture-min-confidence: "60"
 
@@ -41,7 +41,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: gustav0thethird/ci-templates/github/mr-checks@v1.0.0
+      - uses: gustav0thethird/ci-templates/github/mr-checks@v2.0.0
         with:
           sections: "Summary,Why,Ticket,Change type,Components,Operational impact,Implementation plan,Testing,Backout plan,Breaking changes,Checklist"
           one-of: "Change type,Components"
