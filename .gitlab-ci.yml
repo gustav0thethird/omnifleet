@@ -18,3 +18,35 @@ include:
 # The templates fetch their scripts from ci-templates `main` (each job sets CI_TEMPLATES_REF, and a
 # job's own variables beat these global ones). To pin the scripts too, set CI_TEMPLATES_REF=v2.0.0
 # as a project CI/CD variable, which outranks the job's.
+
+# Board and runner images into the estate registry (Nexus, images.home): the commit SHA on the
+# default branch, the version (vX.Y.Z -> X.Y.Z) on release tags. The Argo CD app in yditj-stack
+# pins the release. GitHub Actions publishes the same images to ghcr.io for everyone else.
+.nexus_image:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  variables:
+    REGISTRY: images.home
+  script:
+    - TAG="${CI_COMMIT_TAG#v}"; TAG="${TAG:-$CI_COMMIT_SHORT_SHA}"
+    - AUTH=$(printf '%s:%s' "$NEXUS_USER" "$NEXUS_PASS" | base64 | tr -d '\n')
+    - mkdir -p /kaniko/.docker
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > /kaniko/.docker/config.json
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile "$CI_PROJECT_DIR/$DOCKERFILE"
+      --destination "$REGISTRY/yditj-images/$IMAGE_NAME:$TAG"
+      --snapshot-mode=redo --use-new-run --skip-tls-verify
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      changes: [images/**/*, services/board/**/*]
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+nexus_board_image:
+  extends: .nexus_image
+  variables: { REGISTRY: images.home, IMAGE_NAME: omnifleet-board, DOCKERFILE: images/board/Dockerfile }
+
+nexus_runner_image:
+  extends: .nexus_image
+  variables: { REGISTRY: images.home, IMAGE_NAME: omnifleet-runner, DOCKERFILE: images/runner/Dockerfile }
