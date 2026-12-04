@@ -36,6 +36,7 @@ secrets too; use it with Argo CD, where Helm's `lookup` is unavailable.
 | `board.deployChecks.*` | off | targets, namespaces and Argo CD gate for post-merge verification |
 | `board.limits.*` | 3 / 2 / 1 / 5 / 180 | attempts, parallel runs, runs per repo, cost per run (USD), run timeout (min) |
 | `runner.image` | upstream host image | your built runner image |
+| `runner.opencode.config` | `{}` | opencode config deep-merged over the built-in LiteLLM one and mounted into every sandbox (extra providers and models, the default `model`); see the README's Agents section |
 | `runner.quota.*` | 3 pods, 6 CPU, 9 GiB | everything sandboxes may take in total |
 | `egress.internet` / `egress.privateHosts` | `true` / `[]` | what sandboxes may reach besides DNS and the gateway |
 | `ingress.*` | off | optional, see [install](install.md#expose-it) |

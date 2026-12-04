@@ -94,7 +94,7 @@ class Factory:
             branch = i["branch"] or f"{self.cfg.branch_prefix}{i['key'].lower()}-{slug(i['title'])}"
             harness = i["harness"] if i["harness"] in HARNESSES else self.cfg.default_harness
             if harness == "opencode" and not self.cfg.opencode_model:
-                skipped.append(f"{i['key']} (opencode needs a model: set credentials.litellm.model)")
+                skipped.append(f"{i['key']} (opencode needs a model: set credentials.litellm.model or runner.opencode.config.model)")
                 continue
             try:
                 self.s.run(
@@ -228,8 +228,8 @@ Follow the house rules in /etc/claude-code/CLAUDE.md. Run the repo's checks, the
             pass
         try:
             agent = self.omni.agent_for(r["harness"])
-            # opencode runs pin the LiteLLM model; Claude Code uses its own default (or ANTHROPIC_MODEL).
-            model = f"litellm/{self.cfg.opencode_model}" if r["harness"] == "opencode" and self.cfg.opencode_model else None
+            # opencode runs pin the configured provider/model; Claude Code uses its own default (or ANTHROPIC_MODEL).
+            model = self.cfg.opencode_model if r["harness"] == "opencode" and self.cfg.opencode_model else None
             created = self.omni.create_task(f"factory:{r['id']}", self.task_prompt(i, r, token), agent, self.cfg.max_cost_usd, r["harness"], model)
             self.s.set_run(r["id"], status="running", omnigent_task=created["id"])
             self.omni.run_task(created["id"])

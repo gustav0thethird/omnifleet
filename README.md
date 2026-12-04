@@ -51,6 +51,7 @@ no subscription tokens.
 - [Data model](#data-model)
 - [What an agent sees](#what-an-agent-sees)
 - [Agents: Claude Code and opencode](#agents-claude-code-and-opencode)
+- [Driving it from another agent (MCP)](#driving-it-from-another-agent-mcp)
 - [Concepts](#concepts)
 - [Quick start](#quick-start)
 - [Installing on a real cluster](#installing-on-a-real-cluster)
@@ -250,41 +251,80 @@ does not choose. A ticket chooses with its `harness` field (`POST`/`PATCH /api/i
 dropdown next to **Build** in the UI. The board refuses to build an opencode ticket when no model is
 configured, rather than starting a sandbox that cannot answer.
 
-**The preloaded `opencode.json`.** The runner image ships
-`/opt/factory/xdg/opencode/opencode.json` (`XDG_CONFIG_HOME=/opt/factory/xdg`, because `HOME` is an
-emptyDir in runner pods):
+**opencode's config: built in, and yours on top.** Every sandbox gets an `opencode.json` from the
+chart, mounted at `$XDG_CONFIG_HOME/opencode` (`/factory/config/opencode`) through Omnigent's
+`sandbox.kubernetes.secret_mounts`. It is the built-in LiteLLM provider deep-merged with your
+`runner.opencode.config`:
 
-```json
-{
-  "model": "litellm/{env:OPENCODE_MODEL}",
-  "provider": {
-    "litellm": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": { "baseURL": "{env:LITELLM_BASE_URL}", "apiKey": "{env:LITELLM_API_KEY}" },
-      "models": { "{env:OPENCODE_MODEL}": { "tool_call": true } }
-    }
-  }
-}
+```yaml
+credentials:
+  litellm: { baseUrl: "https://llm.example.com/v1", apiKey: "sk-...", model: "coder-small" }
+runner:
+  opencode:
+    config:
+      model: litellm/coder-big                 # default for opencode runs (provider/model)
+      provider:
+        litellm:
+          models:
+            coder-big: { name: "Big coder", tool_call: true }
+        other:                                 # a second OpenAI-compatible endpoint
+          npm: "@ai-sdk/openai-compatible"
+          options: { baseURL: "https://other.example.com/v1", apiKey: "{env:OTHER_KEY}" }
+          models:
+            reasoning: { tool_call: true }
 ```
 
-The chart puts `LITELLM_BASE_URL`, `LITELLM_API_KEY` and `OPENCODE_MODEL` (from
-`credentials.litellm.model`) in the sandbox credentials Secret and on the runner's environment
-passthrough list, and opencode substitutes them when it loads the config. Changing the model is a
-`helm upgrade`, not an image rebuild. The board also pins `litellm/<model>` on every opencode run.
+- The built-in part declares `litellm/<credentials.litellm.model>` as the default; anything in
+  `runner.opencode.config` wins. `{env:NAME}` is substituted by opencode: put the variable in
+  `credentials.extraEnv` (it is added to the sandbox Secret and the runner's passthrough list).
+- The board pins every opencode run to `runner.opencode.config.model` if set, else
+  `litellm/<credentials.litellm.model>`.
+- It is a Secret (a provider block can hold a key), and the kubelet refreshes mounted Secrets in
+  place: a `helm upgrade` reaches running sandboxes within about a minute, no image rebuild.
+- `XDG_CONFIG_HOME=/factory/config` comes from the sandbox credentials Secret, so this works with the
+  upstream host image too. (Omnigent refuses mounts under `/opt`, `/etc`, `/home/omnigent` and the
+  system directories, which is why the path is `/factory/config`.)
 
-How Omnigent (v0.20.0) treats this file, which decides what you can put in it:
+What Omnigent (v0.20.0) does with that file decides what is worth putting in it:
 
 - It starts each session's `opencode serve` with its **own** per-session `XDG_CONFIG_HOME` and writes a
-  fresh `opencode.json` there. From the runner's file it carries over **only `provider`, `model` and
-  `plugin`**; everything else (`instructions`, `mcp`, `permission`, ...) is ignored, and so is a global
-  `AGENTS.md` next to it.
+  fresh `opencode.json` there. From the mounted file it carries over **only `provider`, `model` and
+  `plugin`**; everything else (`instructions`, `mcp`, `permission`, ...) is ignored.
 - It removes `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT` from the session environment, so those
-  cannot be used to inject config either.
+  cannot inject config.
+- Keep `tool_call: true` on models: opencode only uses tools with models that declare it.
 
-To offer several models, build your own runner image with more entries under `provider.litellm.models`
-(fixed names, no `{env:...}` needed) and set the model per ticket in a future release, or run one
-installation per model family. Keep `tool_call: true`: opencode only uses tools with models that
-declare it.
+## Driving it from another agent (MCP)
+
+The board speaks the Model Context Protocol at `/api/mcp` (streamable HTTP, JSON responses, the
+root token as bearer), so another agent (Claude, opencode, a planner such as a chat front-end) can
+hand work to the factory and follow it:
+
+| tool | does |
+|---|---|
+| `omnifleet_create_task` | create a task (title, repo, description, acceptance, optional agent) and queue its run |
+| `omnifleet_get_task` | status, blocked flag, branch, MR, post-merge state, runs, the last comments |
+| `omnifleet_list_tasks` | tasks, newest first, by status or project |
+| `omnifleet_comment` | answer an agent's question or add context for the next run |
+| `omnifleet_build` | run again, optionally with feedback (changes to make) |
+| `omnifleet_status` | Omnigent and Git reachability, default agent, runs by state |
+
+```bash
+T=$(kubectl -n factory get secret factory-board-root -o jsonpath='{.data.BOARD_ADMIN_TOKEN}' | base64 -d)
+claude mcp add --transport http omnifleet https://factory-api.example.com/api/mcp --header "Authorization: Bearer $T"
+```
+
+opencode (`opencode.json` of the agent doing the driving):
+
+```json
+{ "mcp": { "omnifleet": { "type": "remote", "url": "https://factory-api.example.com/api/mcp",
+                          "headers": { "Authorization": "Bearer {env:OMNIFLEET_TOKEN}" } } } }
+```
+
+In-cluster callers reach `http://factory-board.<namespace>.svc/api/mcp` once listed in
+`board.apiClients`; from outside use `apiIngress` (it routes `/api`, so `/api/mcp` too). The token is
+the root token: whoever holds it can create work in every allowed repository, so give an agent the
+endpoint only with the `board.repoAllow` you are happy for it to use.
 
 ## Concepts
 
@@ -410,6 +450,7 @@ The root token has its own setting: [Root token](#root-token).
 | `board.deployChecks.*` | off | targets, namespaces and Argo CD gate for post-merge verification |
 | `board.limits.*` | 3 / 2 / 1 / 5 / 180 | attempts, parallel runs, runs per repository, cost per run (USD), run timeout (min) |
 | `runner.image` | upstream host image | your runner image |
+| `runner.opencode.config` | `{}` | opencode config merged over the built-in one, see [Agents](#agents-claude-code-and-opencode) |
 | `runner.quota.*` | 3 pods, 6 CPU, 9 GiB | the sandbox namespace's total |
 | `runner.keepWarmS`, `runner.reaper.maxAgeS` | | how long an idle runner lives; the age at which the reaper deletes a Job |
 | `egress.internet` / `egress.privateHosts` / `egress.exceptCidrs` | `true` / `[]` / private + link-local | what sandboxes may reach besides DNS and the gateway |
@@ -518,6 +559,7 @@ Base path `/api` (`/factory/api` behind the main ingress). Every call needs
 | `POST` | `/api/issues/{KEY}/build` | `{feedback?}` | queues a run (clears `blocked`) |
 | `POST` | `/api/tasks` | `{title, repo, description, acceptance, harness, type, priority, labels, project, feedback?}` | creates the ticket and queues its run in one call: `201 {key, queued, skipped, task}` |
 | `GET` | `/api/tasks/{KEY}` | | compact progress: `status`, `blocked`, `branch`, `mr_url`, `resolution`, `merge_sha`, `post_merge`, and `runs` (attempt, status, harness, review verdict, error) |
+| `POST` | `/api/mcp` | MCP JSON-RPC | the MCP endpoint, [below](#driving-it-from-another-agent-mcp) |
 | `POST` | `/api/agent` | agent actions (above) | agents only, per-run token; exposed to sandboxes as `POST /board` via the gateway, at most 64 KiB |
 
 Errors are JSON `{"error": "..."}` with `400`, `401`, `403`, `404`; internals are never returned (`500`

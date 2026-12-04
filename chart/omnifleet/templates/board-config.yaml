@@ -38,7 +38,8 @@ data:
   # The board seeds its root token into this Secret on first start (and reads it back after).
   BOARD_ROOT_TOKEN_SECRET: {{ $b.rootToken.secretName | quote }}
   {{- end }}
-  BOARD_OPENCODE_MODEL: {{ .Values.credentials.litellm.model | quote }}
+  # provider/model that opencode runs are pinned to (runner.opencode.config.model or litellm/<model>).
+  BOARD_OPENCODE_MODEL: {{ include "omnifleet.opencodeModel" . | quote }}
   BOARD_POST_MERGE_IGNORE_JOBS: {{ $b.postMergeIgnoreJobs | quote }}
   BOARD_REVIEW_RULES: {{ $b.review.rules | quote }}
   {{- range $k, $v := $b.extraEnv }}

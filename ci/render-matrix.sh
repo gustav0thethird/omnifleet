@@ -23,6 +23,7 @@ render no-board --set board.enabled=false
 render eso --set generatedSecrets=externalSecret --set board.rootToken.mode=externalSecret
 render api-only --set board.ui.enabled=false --set apiIngress.enabled=true --set apiIngress.host=factory-api.example.com --set 'board.apiClients[0].namespace=ci' --set 'board.apiClients[0].podLabels.app=runner'
 render root-existing --set board.rootToken.mode=existing --set board.rootToken.secretName=my-root
+render opencode-injected --set board.defaultHarness=opencode --set-json 'runner.opencode.config={"model":"router/big","provider":{"router":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://router.example.com/v1","apiKey":"{env:ROUTER_KEY}"},"models":{"big":{"tool_call":true}}}}}'
 render opencode --set credentials.litellm.apiKey=k --set credentials.litellm.baseUrl=https://llm.example.com/v1 --set credentials.litellm.model=m --set board.defaultHarness=opencode
 
 echo "== refuses to render without the user's keys"

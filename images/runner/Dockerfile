@@ -1,7 +1,9 @@
 # Omnigent runner ("host") image: the upstream host image (Claude Code, Codex, pi, git, gh, Node 22,
 # Python 3.12) plus opencode, a build toolchain and the house rules every agent follows.
 # Runner pods get HOME as an emptyDir, so nothing here lives under HOME: opencode's config sits
-# under XDG_CONFIG_HOME and Claude Code's rules in its managed-memory path.
+# under XDG_CONFIG_HOME (/factory/config, not /opt: Omnigent can mount the chart's
+# runner.opencode.config over it, and refuses mounts under /opt) and Claude Code's rules in
+# its managed-memory path.
 #
 # Omnigent is Apache-2.0: its LICENSE and NOTICE are kept in the image under /licenses/omnigent.
 ARG OMNIGENT_VERSION=v0.20.0
@@ -27,6 +29,6 @@ COPY third_party/omnigent/ /licenses/omnigent/
 # Commit identity of the agents. Override at build time (--build-arg) to match your organisation.
 ARG GIT_AUTHOR_NAME="factory agent"
 ARG GIT_AUTHOR_EMAIL="factory-agent@users.noreply.invalid"
-ENV XDG_CONFIG_HOME=/opt/factory/xdg \
+ENV XDG_CONFIG_HOME=/factory/config \
     GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME} GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL} \
     GIT_COMMITTER_NAME=${GIT_AUTHOR_NAME} GIT_COMMITTER_EMAIL=${GIT_AUTHOR_EMAIL}
