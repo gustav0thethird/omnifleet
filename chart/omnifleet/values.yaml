@@ -238,6 +238,12 @@ egress:
   privatePorts: [80, 443]
   # Block link-local / metadata and private ranges for the internet rule.
   exceptCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]
+  # In-cluster services sandboxes may reach, e.g. a LiteLLM proxy in the same cluster. The
+  # internet rule excludes cluster addresses, so these need their own rule. NetworkPolicy matches
+  # the pods behind a Service, so give the pods' labels and container ports:
+  #   inCluster:
+  #     - { namespace: litellm, podLabels: { app: litellm }, ports: [4000] }
+  inCluster: []
   # Where DNS lives (namespace label kubernetes.io/metadata.name).
   dnsNamespace: kube-system
 
