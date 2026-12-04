@@ -111,6 +111,17 @@ spec:
         - { port: {{ . }}, protocol: TCP }
         {{- end }}
     {{- end }}
+    {{- range .Values.egress.inCluster }}
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ required "egress.inCluster[].namespace is required" .namespace }} } }
+          {{- with .podLabels }}
+          podSelector: { matchLabels: {{ toJson . }} }
+          {{- end }}
+      ports:
+        {{- range (required "egress.inCluster[].ports is required (the pod ports, not the Service's)" .ports) }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+    {{- end }}
     {{- if .Values.egress.internet }}
     - to:
         - ipBlock:

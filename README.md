@@ -454,6 +454,7 @@ The root token has its own setting: [Root token](#root-token).
 | `runner.quota.*` | 3 pods, 6 CPU, 9 GiB | the sandbox namespace's total |
 | `runner.keepWarmS`, `runner.reaper.maxAgeS` | | how long an idle runner lives; the age at which the reaper deletes a Job |
 | `egress.internet` / `egress.privateHosts` / `egress.exceptCidrs` | `true` / `[]` / private + link-local | what sandboxes may reach besides DNS and the gateway |
+| `egress.inCluster` | `[]` | in-cluster services sandboxes may reach (`{namespace, podLabels, ports}`, pod ports), e.g. a LiteLLM proxy in the same cluster |
 | `ingress.*` | off | see [install](guides/install.md#expose-it) |
 | `policies.kyverno.enabled` | `false` | see [Kyverno policies](#kyverno-policies) |
 | `postgres.external.*` | off | your own Postgres (`DATABASE_URL` in a Secret) |
