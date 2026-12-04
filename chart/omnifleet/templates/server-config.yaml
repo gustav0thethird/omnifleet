@@ -48,3 +48,6 @@ data:
         home_size_limit: {{ .Values.runner.homeSizeLimit }}
         pod_ready_timeout_s: {{ .Values.runner.podReadyTimeoutS }}
         in_cluster: true
+        # opencode's config directory: the chart's Secret over $XDG_CONFIG_HOME/opencode.
+        secret_mounts:
+          - { secret_name: omnifleet-opencode, mount_path: /factory/config/opencode }

@@ -38,7 +38,9 @@ class Config:
         # Harness for tickets that do not name one, and the LiteLLM model opencode runs with
         # (the runner image's opencode.json declares it from the same value).
         self.default_harness = e.get("BOARD_DEFAULT_HARNESS", "claude").strip() or "claude"
-        self.opencode_model = e.get("BOARD_OPENCODE_MODEL", "").strip()
+        # provider/model; a bare name is taken as a LiteLLM alias (litellm/<name>).
+        m = e.get("BOARD_OPENCODE_MODEL", "").strip()
+        self.opencode_model = m if not m or "/" in m else f"litellm/{m}"
         self.review_enabled = e.get("BOARD_REVIEW_ENABLED", "1") == "1"
         self.review_format = e.get("BOARD_REVIEW_FORMAT", "anthropic")
         self.review_base_url = e.get("BOARD_REVIEW_BASE_URL", "").strip()

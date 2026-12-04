@@ -9,6 +9,7 @@
   POST /api/issues/KEY/build         queue a factory run (body: {"feedback": "..."} to ask for changes)
   POST /api/tasks                    create a ticket and queue its run in one call (API-only use)
   GET  /api/tasks/KEY                compact progress of that work: status, MR, runs
+  POST /api/mcp                      MCP endpoint (streamable HTTP, JSON-RPC) for other agents
 The UI is served at / and /factory/ (behind an ingress path prefix) unless BOARD_UI=0; it asks for
 the root token once.
 """
@@ -25,6 +26,7 @@ from . import roottoken
 from .config import Config
 from .deploycheck import Kube
 from .factory import Factory
+from .mcp import Mcp
 from .omnigent import Omnigent
 from .providers import make_provider
 from .store import Store
@@ -45,6 +47,7 @@ def task_view(s, i):
 
 def make_handler(f, cfg):
     s = f.s
+    mcp = Mcp(f, task_view)
 
     class H(BaseHTTPRequestHandler):
         server_version = "factory-board"
@@ -122,6 +125,23 @@ def make_handler(f, cfg):
             if not self._admin():
                 return
             seg = [x for x in path.split("/") if x]
+            if seg == ["api", "mcp"]:
+                if method != "POST":
+                    return self._send(405, {"error": "POST JSON-RPC messages; this server sends no stream"})
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_BODY:
+                    raise ValueError("body too large")
+                try:
+                    msg = json.loads(self.rfile.read(n) or b"null")
+                except ValueError:
+                    return self._send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+                out = mcp.handle(msg)
+                if out is None:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                return self._send(200, out)
             if seg[:2] == ["api", "status"] and method == "GET":
                 return self._send(200, f.health())
             if seg[:2] == ["api", "tasks"]:

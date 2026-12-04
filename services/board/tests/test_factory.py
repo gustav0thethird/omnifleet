@@ -42,6 +42,12 @@ class Harnesses(unittest.TestCase):
         t = self.started_task(f, i)
         self.assertEqual((t["agent"], t["model"]), ("agent-opencode", "litellm/my-coder-model"))
 
+    def test_full_provider_model_is_used_as_is(self):
+        f = make(BOARD_OPENCODE_MODEL="router/big-model")
+        i = ticket(f, harness="opencode")
+        f.build_issues([i["key"]])
+        self.assertEqual(self.started_task(f, i)["model"], "router/big-model")
+
     def test_board_default_harness_applies_to_tickets_without_one(self):
         f = make(BOARD_DEFAULT_HARNESS="opencode", BOARD_OPENCODE_MODEL="m")
         i = ticket(f)

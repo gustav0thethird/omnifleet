@@ -73,6 +73,19 @@ runner:
     orphanMinAgeS: 900
     schedule: "*/10 * * * *"
     image: ""                   # default: omnigent.server.image
+  # opencode configuration for every sandbox, deep-merged over the built-in one (a LiteLLM
+  # provider whose default model is credentials.litellm.model) and mounted as a Secret at
+  # $XDG_CONFIG_HOME/opencode. Changes reach running sandboxes within about a minute, no image
+  # rebuild. Omnigent passes only `provider`, `model` and `plugin` on to the session, so put
+  # extra providers and models here, e.g.:
+  #   config:
+  #     model: litellm/my-big-model          # default for opencode runs (provider/model)
+  #     provider:
+  #       litellm:
+  #         models:
+  #           my-big-model: { name: "Big model", tool_call: true }
+  opencode:
+    config: {}
   # Optional git URL rewrite for sandboxes (for example a Git server reachable under
   # a different address from inside the cluster). Leave empty if not needed.
   gitRewrite: { from: "", to: "" }

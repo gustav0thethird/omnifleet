@@ -1,0 +1,13 @@
+# opencode's config for every sandbox, mounted by Omnigent (sandbox.kubernetes.secret_mounts) at
+# $XDG_CONFIG_HOME/opencode. A Secret because a provider block can carry credentials; the kubelet
+# refreshes the mounted files in place, so a change reaches running sandboxes within about a minute.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: omnifleet-opencode
+  namespace: {{ .Values.runner.namespace }}
+  labels: {{- include "omnifleet.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  opencode.json: |
+{{ include "omnifleet.opencodeConfig" . | indent 4 }}

@@ -46,11 +46,34 @@ app.kubernetes.io/part-of: omnifleet
   {{- if not (has .Values.board.defaultHarness (list "claude" "opencode")) -}}
     {{- fail "board: defaultHarness must be claude or opencode" -}}
   {{- end -}}
-  {{- if and (eq .Values.board.defaultHarness "opencode") (not .Values.credentials.existingSecret) (not (and .Values.credentials.litellm.baseUrl .Values.credentials.litellm.apiKey .Values.credentials.litellm.model)) -}}
-    {{- fail "board: defaultHarness=opencode needs credentials.litellm.baseUrl, apiKey and model" -}}
+  {{- if and (eq .Values.board.defaultHarness "opencode") (not (include "omnifleet.opencodeModel" .)) -}}
+    {{- fail "board: defaultHarness=opencode needs a model: credentials.litellm.model (with baseUrl and apiKey) or runner.opencode.config.model" -}}
   {{- end -}}
 {{- end -}}
 {{- if and (eq .Values.omnigent.auth.mode "oidc") (not .Values.omnigent.auth.oidc.issuer) -}}
   {{- fail "omnigent.auth.oidc.issuer is required when omnigent.auth.mode=oidc" -}}
+{{- end -}}
+{{- end }}
+
+{{/* The opencode config every sandbox gets: the built-in LiteLLM provider, deep-merged with
+runner.opencode.config. {env:...} is substituted by opencode at load time. */}}
+{{- define "omnifleet.opencodeConfig" -}}
+{{- $litellm := dict
+  "npm" "@ai-sdk/openai-compatible"
+  "name" "LiteLLM (your endpoint)"
+  "options" (dict "baseURL" "{env:LITELLM_BASE_URL}" "apiKey" "{env:LITELLM_API_KEY}") -}}
+{{- $base := dict "$schema" "https://opencode.ai/config.json" "provider" (dict "litellm" $litellm) -}}
+{{- if .Values.credentials.litellm.model -}}
+{{- $_ := set $litellm "models" (dict "{env:OPENCODE_MODEL}" (dict "name" "Factory model (credentials.litellm.model)" "tool_call" true)) -}}
+{{- $_ := set $base "model" "litellm/{env:OPENCODE_MODEL}" -}}
+{{- end -}}
+{{- mustMergeOverwrite $base (deepCopy (.Values.runner.opencode.config | default dict)) | toPrettyJson -}}
+{{- end }}
+
+{{/* The model opencode runs are pinned to: runner.opencode.config.model (provider/model), else
+litellm/<credentials.litellm.model>, else empty (the board then refuses opencode tickets). */}}
+{{- define "omnifleet.opencodeModel" -}}
+{{- with (.Values.runner.opencode.config | default dict).model -}}{{ . }}
+{{- else -}}{{- with .Values.credentials.litellm.model -}}litellm/{{ . }}{{- end -}}
 {{- end -}}
 {{- end }}

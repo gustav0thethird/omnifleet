@@ -48,4 +48,5 @@ spec:
         patch: { summary: Update editable fields, responses: { "200": { description: OK } } }
       /api/issues/{key}/comments: { post: { summary: Comment, responses: { "201": { description: Created } } } }
       /api/issues/{key}/build: { post: { summary: Queue a run (optional feedback), responses: { "200": { description: OK } } } }
+      /api/mcp: { post: { summary: MCP endpoint (streamable HTTP JSON-RPC) for other agents, responses: { "200": { description: OK } } } }
       /api/agent: { post: { summary: Agent progress report (per-run token), responses: { "200": { description: OK } } } }
