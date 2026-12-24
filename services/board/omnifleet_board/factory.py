@@ -259,10 +259,13 @@ Follow the house rules in /etc/claude-code/CLAUDE.md. Run the repo's checks, the
         unreviewed = v.get("verdict") == "unreviewed"
         want_changes = failed_ci or v.get("verdict") == "changes"
         problems = ([f"CI pipeline {pipe}: fix it"] if failed_ci else []) + list(v.get("problems") or [])
+        labels = json.loads(i["labels"] or "[]")
         if unreviewed and not want_changes:
-            labels = json.loads(i["labels"] or "[]")
             if "review-skipped" not in labels:
                 self.s.update_issue(i["id"], {"labels": labels + ["review-skipped"]}, "factory", force=True)
+        elif not want_changes and "review-skipped" in labels:
+            # A real approval on a later attempt: the earlier skipped review no longer applies.
+            self.s.update_issue(i["id"], {"labels": [x for x in labels if x != "review-skipped"]}, "factory", force=True)
         head = "changes requested" if want_changes else ("NOT REVIEWED (CI only), review fully" if unreviewed else "looks good")
         body = f"**AI review** ({i['key']}, attempt {r['attempt']}): {head}\nCI: {pipe}\n{v.get('summary', '')}" + "".join(f"\n- {p}" for p in problems)
         self.say(i["id"], "reviewer", body)
@@ -403,7 +406,9 @@ Follow the house rules in /etc/claude-code/CLAUDE.md. Run the repo's checks, the
                 self.s.update_issue(i["id"], {"status": "todo", "blocked": True}, "factory", force=True)
                 self.say(i["id"], "factory", f"{mr['url']} was closed without merging.")
                 self.notify(f"{i['key']} blocked: merge request closed", mr["url"])
-            elif self.cfg.automerge and self.allow_repo(i["repo"]):
+            elif self.cfg.automerge and self.allow_repo(i["repo"]) and "review-skipped" not in json.loads(i["labels"] or "[]"):
+                # A review that could not run is never an approval, so it is never merged by the factory:
+                # a person merges it, or removes the review-skipped label after reviewing it themselves.
                 self.automerge_step(i, mr)
 
     def automerge_step(self, i, mr):

@@ -869,7 +869,7 @@ your `board.review.rules` to `board.review.model` and asks for a JSON verdict:
 |---|---|
 | `approve` | ticket to *in review*; optional reviewer added; eligible for auto-merge |
 | `changes` | the problems become feedback for the next attempt on the same branch (uses an attempt) |
-| `unreviewed` | no model, no key, or no usable answer: labelled `review-skipped`, handed over as CI-only; **never an approval** |
+| `unreviewed` | no model, no key, or no usable answer: labelled `review-skipped`, handed over as CI-only; **never an approval and never auto-merged** (a person merges it, or removes the label after reviewing it) |
 
 The reviewer is told to request changes only for real problems: unmet acceptance criteria, broken or
 unsafe code, secrets, changes outside the ticket's scope, missing tests the repository expects. Point
@@ -880,6 +880,7 @@ it at Anthropic (`format: anthropic`) or any OpenAI-compatible endpoint (`format
 Off by default. With `board.automerge.enabled: true` the factory merges an approved MR when all of these hold:
 
 - the repository matches `board.repoAllow` and not `board.repoDeny`, and the MR is not a draft;
+- the ticket does not carry the `review-skipped` label: a review that could not run is never an approval. A person merges it, or removes the label after reviewing it themselves. A later attempt that the AI review approves clears the label;
 - CI passed on the **exact head sha** the review saw (the merge call pins that sha);
 - the branch is up to date with its base: the factory asks for a rebase (GitLab) or a base merge
   (GitHub) and waits for CI on the new head; on conflicts it sends the ticket back to the agent to
@@ -975,20 +976,22 @@ flowchart TD
     E -->|yes| CH["Changes requested.<br/>Feedback: CI failed, plus the model's problems"]
     E -->|no| F{"Verdict"}
     F -->|changes| CH
-    F -->|unreviewed| U["Label review-skipped.<br/>Ticket to in review as CI only.<br/>A person must review it fully"]
+    F -->|unreviewed| U["Label review-skipped.<br/>Ticket to in review as CI only.<br/>A person must review it fully.<br/>Auto-merge never touches it"]
     F -->|approve| AP["Ticket to in review,<br/>reviewer assigned, person notified"]
     CH --> N["An attempt is used: next attempt on the<br/>same branch, or blocked at maxAttempts"]
 ```
 
 ### Will auto-merge merge it?
 
-Only for a ticket **in review** whose repository matches `board.repoAllow` and not `board.repoDeny`,
-with `board.automerge.enabled: true`. The board then walks this list on every pass and stops at the
+Only for a ticket **in review** that is not labelled `review-skipped`, whose repository matches
+`board.repoAllow` and not `board.repoDeny`, with `board.automerge.enabled: true`. The board then walks this list on every pass and stops at the
 first answer:
 
 ```mermaid
 flowchart TD
-    A["Ticket in review, MR open"] --> B{"Draft?"}
+    A["Ticket in review, MR open"] --> Z{"Labelled review-skipped?"}
+    Z -->|yes| NM["Never auto-merged:<br/>a person merges it, or clears<br/>the label after reviewing"]
+    Z -->|no| B{"Draft?"}
     B -->|yes| W["Wait"]
     B -->|no| C{"Another merge in this repo<br/>still being verified?"}
     C -->|yes| W
@@ -1033,7 +1036,7 @@ flowchart TD
 | the agent asks a question | records it on the ticket | webhook |
 | out of attempts | ticket to `todo`, blocked | webhook |
 | infrastructure retries used up | ticket blocked | webhook |
-| review is `unreviewed` | labels `review-skipped`, hands over as CI only | the reviewer, if set |
+| review is `unreviewed` | labels `review-skipped`, hands over as CI only; auto-merge skips it | the reviewer, if set |
 | MR closed without merging | ticket to `todo`, blocked | webhook |
 | merge broke the default branch | ticket reopened, blocked | webhook |
 | deploy failed | ticket blocked, revert proposed | webhook |

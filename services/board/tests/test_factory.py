@@ -300,6 +300,41 @@ class Merge(unittest.TestCase):
         f.reconcile()
         self.assertEqual(f.git.merged, [])  # deny-listed repo is never auto-merged
 
+    def test_automerge_never_merges_a_skipped_review(self):
+        f = make(BOARD_AUTOMERGE=1)
+        f.review_fn = lambda *a: {"verdict": "unreviewed", "summary": "no model", "problems": []}
+        i = ticket(f)
+        f.build_issues([i["key"]])
+        f.reconcile()
+        f.git.mr = dict(OPEN)
+        f.agent_update(token_of(f, f.s.runs_for(i["id"])[0]["id"]), {"action": "done"})
+        f.reconcile()
+        f.reconcile()
+        self.assertEqual(f.s.get_issue(i["key"])["status"], "in_review")
+        f.git.ms["pipeline"] = "success"
+        f.reconcile()
+        f.reconcile()
+        self.assertEqual(f.git.merged, [])  # CI is green, auto-merge is on, but nobody reviewed it
+        labels = [x for x in json.loads(f.s.get_issue(i["key"])["labels"]) if x != "review-skipped"]
+        f.s.update_issue(i["id"], {"labels": labels}, force=True)  # a person reviewed it and cleared the label
+        f.reconcile()
+        self.assertEqual(f.git.merged, ["abc"])
+
+    def test_a_later_real_approval_clears_review_skipped(self):
+        f = make()
+        f.review_fn = lambda *a: {"verdict": "approve", "summary": "", "problems": []}
+        i = ticket(f)
+        f.s.update_issue(i["id"], {"labels": ["review-skipped"]}, force=True)  # left by an earlier attempt
+        f.build_issues([i["key"]])
+        f.reconcile()
+        f.git.mr = dict(OPEN)
+        f.agent_update(token_of(f, f.s.runs_for(i["id"])[0]["id"]), {"action": "done"})
+        f.reconcile()
+        f.reconcile()
+        issue = f.s.get_issue(i["key"])
+        self.assertEqual(issue["status"], "in_review")
+        self.assertNotIn("review-skipped", json.loads(issue["labels"]))
+
     def test_automerge_sends_conflicts_back_to_the_agent(self):
         f, i = self.in_review(BOARD_AUTOMERGE=1)
         f.git.ms.update(status="conflict", has_conflicts=True)
