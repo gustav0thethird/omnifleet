@@ -45,7 +45,10 @@ no subscription tokens.
 - [Why Omnifleet](#why-omnifleet)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
+- [End-to-end flow](#end-to-end-flow)
+- [Object sequence](#object-sequence)
 - [Components](#components)
+- [What does what, and where](#what-does-what-and-where)
 - [The factory loop](#the-factory-loop)
 - [Ticket workflow](#ticket-workflow)
 - [Data model](#data-model)
@@ -67,6 +70,7 @@ no subscription tokens.
 - [AI review](#ai-review)
 - [Auto-merge](#auto-merge)
 - [After the merge: pipeline watch and deploy checks](#after-the-merge-pipeline-watch-and-deploy-checks)
+- [Decision trees](#decision-trees)
 - [Notifications](#notifications)
 - [Git providers](#git-providers)
 - [Security model](#security-model)
@@ -103,10 +107,18 @@ credentials, or a hosted service that holds your code and your keys. Omnifleet i
 
 ## How it works
 
-```
- ticket ─▶ board ─▶ Omnigent session ─▶ sandbox pod (agent) ─▶ branch ─▶ merge request
-             ▲                                                              │
-             │  deploy check ◀─ default-branch CI ◀─ merge ◀─ human / auto ◀┴─ CI + AI review
+```mermaid
+flowchart LR
+    T["Ticket<br/>UI, API or MCP"] --> B["Board<br/>queues a run"]
+    B --> O["Omnigent session"]
+    O --> S["Sandbox pod<br/>Claude Code or opencode"]
+    S --> MR["Branch and<br/>merge request"]
+    MR --> R["CI and<br/>AI review"]
+    R -->|approved| M{"Merge"}
+    R -->|"changes requested"| B
+    M -->|"a person, or auto-merge"| D["Default-branch CI"]
+    D --> K["Deploy check"]
+    K -->|"broken: reopen, propose revert"| T
 ```
 
 1. You create a ticket (UI or API) with a repository, a description and acceptance criteria, and press **Build**.
@@ -124,20 +136,33 @@ credentials, or a hosted service that holds your code and your keys. Omnifleet i
 
 ## Architecture
 
-```
-                         namespace factory                                   namespace factory-sandboxes
- you ─▶ [ingress+SSO] ─▶ ┌──────────────┐  API (identity header / signed bearer)   ┌────────────────────────┐
-                         │ factory-board│ ───────────────────────────────────────▶ │  runner pod (per run)  │
- port-forward ─────────▶ │  SQLite      │                                          │  Claude Code/opencode  │
-                         └──────┬───────┘                                          │  PSS restricted        │
-                                │ Git API (board token)                            │  no k8s API token      │
-                                ▼                                                  └──────────┬─────────────┘
-                          GitLab / GitHub ◀─── git push, merge request (agents' token) ───────┤
-                                ▲                                                             │ dial back
-                         ┌──────┴────────┐        ┌──────────┐      ┌───────────────┐        ▼
-                         │ Omnigent      │◀───────│ gateway  │◀─────│ NetworkPolicy │   (only the gateway is reachable;
-                         │ server+Postgres│ strips │ (nginx)  │      └───────────────┘    it drops identity headers and
-                         └───────────────┘ headers └──────────┘                           exposes one path, /board)
+```mermaid
+flowchart TB
+    you(["You"]) --> ing["Ingress and SSO<br/>or kubectl port-forward"]
+
+    subgraph F["namespace factory: long-lived, you name it"]
+        ing --> board["factory-board<br/>board, factory loop, UI, API<br/>SQLite, one replica"]
+        board -->|"identity header or<br/>signed 5-minute bearer"| srv["Omnigent server<br/>upstream, unmodified"]
+        srv --- pg[("Postgres")]
+        gw["Sandbox gateway<br/>nginx: drops identity headers,<br/>exposes the Omnigent API and POST /board"]
+        gw -->|"headers stripped"| srv
+        gw -->|"POST /board only"| board
+        reaper["Reaper CronJob<br/>deletes leaked sandbox Jobs"]
+    end
+
+    subgraph SB["namespace factory-sandboxes: Pod Security restricted, ResourceQuota, NetworkPolicy"]
+        pod["Runner pod, one per run<br/>Claude Code or opencode<br/>no Kubernetes API token<br/>nothing connects in"]
+    end
+
+    srv -->|"creates a Job per session"| pod
+    pod -->|"dials back: the only cluster address it can reach"| gw
+    reaper -.-> pod
+
+    board -->|"Git API, board token"| git[("GitLab or GitHub")]
+    pod -->|"clone, push, open MR<br/>agents' token"| git
+    pod -->|"model key with a spend limit"| llm["Model endpoint<br/>Anthropic or LiteLLM"]
+    board -->|"review request"| llm
+    board -.->|"read-only deploy checks"| kube[("Kubernetes API and Argo CD<br/>only in the namespaces you list")]
 ```
 
 Two namespaces. `factory` (yours to name) holds everything long-lived: the Omnigent server and its
@@ -147,6 +172,110 @@ token Secrets and the credentials Secret, under Pod Security `restricted`, a `Re
 which strips every identity header so code in a sandbox cannot pose as a user.
 
 More detail: [guides/architecture.md](guides/architecture.md).
+
+## End-to-end flow
+
+One ticket from idea to verified deploy, by who does each step. Dotted lines are the paths that need a person.
+
+```mermaid
+flowchart TD
+    subgraph PERSON["Person"]
+        p1["Write the ticket<br/>repo, description, acceptance criteria"]
+        p2["Answer a question,<br/>or request changes"]
+        p3["Merge the MR<br/>(skipped when auto-merge is on)"]
+        p4["Decide: fix forward or revert"]
+    end
+
+    subgraph BOARD["Board (factory loop, every board.pollSeconds)"]
+        b1["Queue a run"]
+        b2["Start the run<br/>maxRunning and perRepo limits"]
+        b3["Wait for CI on the<br/>current head, then AI review"]
+        b4["Auto-merge gate<br/>(only if enabled)"]
+        b5["Watch the default-branch<br/>pipeline"]
+        b6["Deploy check<br/>(only for configured repos)"]
+        b7["Ticket done and verified"]
+    end
+
+    subgraph CLUSTER["Cluster: sandbox namespace"]
+        c1["Omnigent creates a Job<br/>and one pod"]
+        c2["Agent clones, works on a branch,<br/>runs the repository's checks"]
+    end
+
+    subgraph GIT["Git server"]
+        g1["Branch and merge request"]
+        g2["CI on the merge request"]
+        g3["Merged into the default branch"]
+        g4["CI on the default branch"]
+    end
+
+    p1 --> b1 --> b2 --> c1 --> c2 --> g1 --> g2 --> b3
+    b3 -->|approved| p3
+    b3 -->|approved| b4
+    b3 -->|"changes requested or CI failed:<br/>next attempt, same branch"| b1
+    p3 --> g3
+    b4 -->|"merges the exact sha CI and the review saw"| g3
+    g3 --> b5 --> g4 --> b6 --> b7
+    c2 -.->|"question, or blocked"| p2
+    p2 -.-> b1
+    b5 -.->|"default branch broken"| p4
+    b6 -.->|"deploy failed"| p4
+```
+
+## Object sequence
+
+The same flow as messages between the objects involved. Everything the sandbox says to the board goes
+through the gateway; the board is the only thing that writes to SQLite.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as Person
+    participant B as Board (API and factory loop)
+    participant DB as SQLite
+    participant O as Omnigent server
+    participant GW as Sandbox gateway
+    participant R as Runner pod (agent)
+    participant G as Git server
+    participant M as Review model
+    participant K as Cluster (read-only)
+
+    P->>B: create ticket, press Build
+    B->>DB: insert run (queued)
+    Note over B: reconcile() runs every board.pollSeconds
+    B->>DB: claim run, store the hashed run token
+    B->>O: create task factory:RUN_ID (prompt, cost cap, timeout)
+    O->>R: create a Kubernetes Job, start Claude Code or opencode
+    R->>GW: POST /board action start (run token)
+    GW->>B: forward POST /board
+    R->>G: clone, push feature branch, open merge request (agents' token)
+    R->>GW: POST /board action done with the MR link
+    GW->>B: forward POST /board
+    B->>O: end the session, the slot is free
+    loop until CI has finished on the current head
+        B->>G: find the MR, read its pipeline
+    end
+    B->>G: fetch the diff
+    B->>M: ticket, diff and review rules
+    M-->>B: verdict JSON (approve, changes or unreviewed)
+    alt approve
+        B->>DB: ticket to in review, run succeeded
+        B-->>P: webhook: ready for review
+        P->>G: merge (or the board merges the pinned sha)
+    else changes requested
+        B->>DB: queue the next attempt with the feedback
+        Note over B,R: same branch, a new sandbox
+    end
+    loop after the merge
+        B->>G: default-branch pipeline for the merge commit
+    end
+    B->>K: deployment image, rollout and smoke URL
+    alt deploy or pipeline failed
+        B->>DB: reopen ticket, blocked
+        B-->>P: webhook with a revert proposal
+    else healthy
+        B->>DB: post_merge deployed
+    end
+```
 
 ## Components
 
@@ -162,14 +291,72 @@ More detail: [guides/architecture.md](guides/architecture.md).
 | **Kyverno policies** | optional admission policies on top of Pod Security | `policies.kyverno.enabled` |
 | **Ingress** | optional: `/` is Omnigent, `/factory/` is the board | off by default; put your SSO in front |
 
+## What does what, and where
+
+### Responsibilities
+
+| concern | owned by | runs in | lives in the repo |
+|---|---|---|---|
+| tickets, comments, history, the UI, the REST API and MCP | factory-board | `factory` namespace | `services/board/omnifleet_board/` (`server.py`, `mcp.py`, `store.py`, `ui.html`) |
+| deciding what happens next: queue, limits, retries, hand-offs | the factory loop in the board | `factory` | `factory.py` (`reconcile()`) |
+| agent sessions and one pod per session | Omnigent server | `factory` | upstream image, deployed by `chart/omnifleet/templates/` |
+| running the agent against your repository | runner pod (Claude Code or opencode) | `factory-sandboxes` | `images/runner/` |
+| being the only door out of a sandbox | sandbox gateway | `factory` | `chart/omnifleet/templates/` |
+| containing a hostile sandbox | Pod Security, `ResourceQuota`, `NetworkPolicy`, optional Kyverno | `factory-sandboxes` | `chart/omnifleet/templates/`, `ci/policy-test.sh` |
+| removing leaked sandbox Jobs | reaper CronJob | `factory` | `chart/omnifleet/files/reaper.py` |
+| reviewing the diff | your review model, called by the board | your endpoint | `review.py` |
+| merging | a person, or the board with its own Git token | your Git server | `automerge.py`, `providers.py` |
+| verifying after the merge | the board, read-only | the namespaces you list | `deploycheck.py` |
+| releases and the GitHub mirror | CI | GitLab CI and GitHub Actions | `.gitlab-ci.yml`, `.github/workflows/` |
+
+### Who can reach what
+
+| from | to | how |
+|---|---|---|
+| you | board | ingress with your SSO, or `kubectl port-forward`; the root token for the API |
+| board | Omnigent server | identity header, or a signed 5-minute bearer in `oidc` mode |
+| board | Git server | the **board's** token: opens and merges MRs, reads pipelines. It never enters a sandbox |
+| board | Kubernetes | `get` and `list` on deployments, replicasets, pods and events in the namespaces you list, and Argo CD applications if enabled |
+| Omnigent server | Kubernetes | a Role in the sandbox namespace only: Jobs, pods, per-launch Secrets, events |
+| runner pod | Omnigent server | only through the gateway, with a per-launch token |
+| runner pod | board | exactly one path, `POST /board`, accepted only with a live run token that opens only its own ticket |
+| runner pod | Git server | the **agents'** token, Developer level: it cannot push to protected branches and cannot merge |
+| runner pod | model endpoint | a key with a spend limit |
+| runner pod | everything else | denied: no ingress, no Kubernetes API token, no private or link-local ranges, internet only if `egress.internet` allows it |
+
+### Where a ticket is, and who is acting on it
+
+| ticket state | who is acting | where the work is |
+|---|---|---|
+| backlog, todo | nobody | the board's SQLite |
+| in progress, run queued | the board | waiting for a free slot (`maxRunning`, `perRepo`) |
+| in progress, run running | the agent | a runner pod in `factory-sandboxes` |
+| in progress, run reviewing | the board and CI | the Git server and your review model |
+| in review | a person, or auto-merge | the Git server |
+| done, post-merge pending | the board | the default-branch pipeline, then the deploy check |
+| blocked (a flag on any state) | a person | the ticket's comments say why |
+
 ## The factory loop
 
 State changes only in the board's `reconcile()`, every `board.pollSeconds` (default 60).
 
-```
-queued ─claim─▶ claimed ─Omnigent task created─▶ running ─MR found + agent done─▶ reviewing ─▶ succeeded (ticket: in review)
-   ▲                                                │                                  │
-   └──── retry with backoff / infra retry ──────────┴──────────── changes requested ───┘ (next attempt, same branch, with the feedback)
+```mermaid
+stateDiagram-v2
+    [*] --> queued: Build
+    queued --> claimed: a slot is free
+    claimed --> running: Omnigent task created
+    claimed --> running: stale claim, existing task adopted
+    claimed --> queued: stale claim with no task, or the launch failed (infra retry)
+    running --> reviewing: MR open and the agent is done
+    running --> queued: sandbox never started (infra retry with back-off)
+    running --> failed: agent failed, said blocked, or ran out of time
+    reviewing --> succeeded: approved (ticket moves to in review), or merged
+    reviewing --> failed: changes requested, or CI failed
+    reviewing --> cancelled: MR closed without merging
+    failed --> queued: new attempt on the same branch, with the feedback
+    failed --> [*]: out of attempts, ticket blocked
+    succeeded --> [*]
+    cancelled --> [*]
 ```
 
 | guarantee | how |
@@ -195,6 +382,28 @@ Statuses: `backlog`, `todo`, `in_progress`, `in_review`, `done`, `cancelled`. Ty
 | `done` | `todo`, `in_progress` (reopen) |
 | `cancelled` | `backlog`, `todo` |
 
+```mermaid
+stateDiagram-v2
+    [*] --> backlog
+    [*] --> todo
+    backlog --> todo
+    backlog --> in_progress
+    backlog --> cancelled
+    todo --> backlog
+    todo --> in_progress
+    todo --> cancelled
+    in_progress --> todo
+    in_progress --> in_review: review approved
+    in_progress --> cancelled
+    in_review --> in_progress: changes requested
+    in_review --> done: merged
+    in_review --> cancelled
+    done --> todo: reopened
+    done --> in_progress: reopened
+    cancelled --> backlog
+    cancelled --> todo
+```
+
 `blocked` is a flag, not a status: the factory sets it when it needs a person (attempts used up, infra
 retries used up, a question from the agent, a failed post-merge check) and clears it when you build again.
 
@@ -210,6 +419,42 @@ One SQLite file (`/data/board.db`):
 | `history` | every field change with actor and time |
 | `runs` | one row per attempt: status, Omnigent task and conversation, hashed agent token, feedback, base sha, agent started/done, review verdict, error, infra retries, back-off, timestamps |
 | `kv` | small factory state (cursors, flags) |
+
+```mermaid
+erDiagram
+    projects ||--o{ issues : "issue keys, e.g. FAC-12"
+    issues ||--o{ comments : "people, agents and the factory"
+    issues ||--o{ history : "every field change"
+    issues ||--o{ runs : "one row per attempt"
+    issues |o--o{ issues : "parent (epic)"
+    projects {
+        text key
+        text name
+        int next_num
+    }
+    issues {
+        text key
+        text type
+        text status
+        int blocked
+        text repo
+        text branch
+        text harness
+        text mr_url
+        text merge_sha
+        text post_merge
+    }
+    runs {
+        int attempt
+        text status
+        text omnigent_task
+        text agent_token_hash
+        text feedback
+        text review_verdict
+        int infra_retries
+        int not_before
+    }
+```
 
 Back it up by copying `/data/board.db` with the board stopped, or snapshot the `factory-board-data` volume.
 
@@ -659,6 +904,140 @@ The chart grants the board `get`/`list` on deployments, replicasets, pods and ev
 namespaces you list** (`board.deployChecks.readNamespaces`), plus Argo CD applications if enabled. A
 failure marks the ticket `deploy_failed`, reopens it blocked, and proposes reverting the merge commit.
 Nothing is reverted automatically.
+
+## Decision trees
+
+How the board decides, in the order it checks. These follow `factory.py`, `automerge.py` and
+`deploycheck.py`; the numbers are the defaults.
+
+### Can a ticket be built, and with which agent?
+
+```mermaid
+flowchart TD
+    A["Build pressed"] --> B{"Ticket done or cancelled,<br/>repo not allowed by<br/>board.repoAllow / repoDeny,<br/>or a run is already live?"}
+    B -->|yes| X["Skipped, the reason is shown"]
+    B -->|no| C{"Ticket has its own agent<br/>claude or opencode?"}
+    C -->|yes| D["Use it"]
+    C -->|no| E["Use board.defaultHarness"]
+    D --> F{"opencode?"}
+    E --> F
+    F -->|no| G["Claude Code<br/>default model, or ANTHROPIC_MODEL"]
+    F -->|yes| H{"A model is configured?<br/>credentials.litellm.model or<br/>runner.opencode.config.model"}
+    H -->|no| X2["Skipped: no sandbox is started<br/>for a model that cannot answer"]
+    H -->|yes| I["opencode, pinned to<br/>runner.opencode.config.model,<br/>else litellm/ + credentials.litellm.model"]
+    G --> Q["Run queued"]
+    I --> Q
+```
+
+### When does a queued run start?
+
+```mermaid
+flowchart TD
+    A["Queued run"] --> B{"Back-off over?<br/>(not_before has passed)"}
+    B -->|no| W["Wait"]
+    B -->|yes| C{"Sandboxes running<br/>below maxRunning (2)?"}
+    C -->|no| W
+    C -->|yes| D{"Agents on this repo<br/>below perRepo (1)?"}
+    D -->|no| W2["Skip this run, try the next"]
+    D -->|yes| E{"Ticket done or cancelled<br/>since it was queued?"}
+    E -->|yes| X["Run cancelled"]
+    E -->|no| F["Claim, create the Omnigent task,<br/>start the sandbox"]
+```
+
+### A run failed: retry, or hand over?
+
+```mermaid
+flowchart TD
+    A["Run failed"] --> B{"Did the agent ever start?<br/>Launch error, no start within BOARD_START_TIMEOUT_MS (20 min),<br/>task deleted before it ran,<br/>or a failed session with no agent output"}
+    B -->|"no: infrastructure"| C{"Infra retries used<br/>above 6?"}
+    C -->|no| D["Same run requeued after<br/>2, 5, 10, then 20 min.<br/>No attempt is used"]
+    C -->|yes| E["Ticket blocked, person notified:<br/>check Omnigent, the quota, the cluster"]
+    B -->|"yes: the agent's outcome"| F{"Attempt is the last one?<br/>board.limits.maxAttempts (3)"}
+    F -->|yes| G["Ticket back to todo and blocked,<br/>person notified"]
+    F -->|no| H["New attempt, same branch, with the feedback.<br/>Waits 5 min after attempt 1, 20 min after attempt 2"]
+```
+
+An agent that says `blocked`, a run that ends in an error after it started, no merge request before
+`runTimeoutMinutes`, a review that requests changes and a failed CI pipeline all take the "the agent's
+outcome" branch.
+
+### What does the AI review decide?
+
+```mermaid
+flowchart TD
+    A["Run is reviewing"] --> B{"MR state"}
+    B -->|merged| S["Run succeeded"]
+    B -->|closed| X["Run cancelled, comment on the ticket"]
+    B -->|open| C{"Pipeline on the MR's<br/>current head finished?"}
+    C -->|"no, and under BOARD_CI_WAIT_MS (60 min)"| W["Wait, look again next pass"]
+    C -->|"yes, or the wait ran out"| D["Send diff, ticket and<br/>board.review.rules to the review model"]
+    D --> E{"CI failed or cancelled?"}
+    E -->|yes| CH["Changes requested.<br/>Feedback: CI failed, plus the model's problems"]
+    E -->|no| F{"Verdict"}
+    F -->|changes| CH
+    F -->|unreviewed| U["Label review-skipped.<br/>Ticket to in review as CI only.<br/>A person must review it fully"]
+    F -->|approve| AP["Ticket to in review,<br/>reviewer assigned, person notified"]
+    CH --> N["An attempt is used: next attempt on the<br/>same branch, or blocked at maxAttempts"]
+```
+
+### Will auto-merge merge it?
+
+Only for a ticket **in review** whose repository matches `board.repoAllow` and not `board.repoDeny`,
+with `board.automerge.enabled: true`. The board then walks this list on every pass and stops at the
+first answer:
+
+```mermaid
+flowchart TD
+    A["Ticket in review, MR open"] --> B{"Draft?"}
+    B -->|yes| W["Wait"]
+    B -->|no| C{"Another merge in this repo<br/>still being verified?"}
+    C -->|yes| W
+    C -->|no| D{"Argo gate on, and a previously<br/>healthy app now unhealthy?"}
+    D -->|yes| W
+    D -->|no| E{"Git server still<br/>checking the MR?"}
+    E -->|yes| W
+    E -->|no| F{"Conflicts with the<br/>default branch?"}
+    F -->|"yes, agent not asked yet"| REV["Send the ticket back to the agent:<br/>merge the default branch in"]
+    F -->|"yes, agent already asked"| W
+    F -->|no| G{"Behind the default branch?"}
+    G -->|"yes, rebase not asked yet"| RB["Ask for a rebase (GitLab)<br/>or a base merge (GitHub)"]
+    G -->|"yes, already asked"| W
+    G -->|no| H{"Pipeline for the<br/>current head"}
+    H -->|"not started or running"| W
+    H -->|"failed or cancelled"| RT["Retry the pipeline"]
+    H -->|success| I{"Git server says mergeable?"}
+    I -->|no| W
+    I -->|yes| M["Merge, pinned to that exact sha"]
+```
+
+### What happens after a merge?
+
+```mermaid
+flowchart TD
+    A["Merged, by a person or the board"] --> B{"Pipeline on the default<br/>branch for the merge commit"}
+    B -->|"none after BOARD_POST_MERGE_WAIT_MS (30 min)"| N["post_merge: none<br/>comment on the ticket"]
+    B -->|running| W["Wait"]
+    B -->|"passed, or only<br/>postMergeIgnoreJobs failed"| C{"Deploy check configured<br/>for this repo?"}
+    B -->|"real jobs failed"| F1["Ticket reopened and blocked,<br/>person notified:<br/>fix forward or revert"]
+    C -->|no| P["post_merge: passed"]
+    C -->|yes| D{"Argo app Synced and Healthy,<br/>image contains the merge,<br/>rollout complete,<br/>smoke URL 2xx"}
+    D -->|"not yet, within<br/>BOARD_DEPLOY_WAIT_MS (30 min)"| W
+    D -->|all true| OK["post_merge: deployed"]
+    D -->|"failed or timed out"| F2["deploy_failed, ticket blocked,<br/>proposal to revert the merge commit.<br/>Nothing is reverted automatically"]
+```
+
+### Does a ticket need a person?
+
+| situation | what the board does | who is told |
+|---|---|---|
+| the agent asks a question | records it on the ticket | webhook |
+| out of attempts | ticket to `todo`, blocked | webhook |
+| infrastructure retries used up | ticket blocked | webhook |
+| review is `unreviewed` | labels `review-skipped`, hands over as CI only | the reviewer, if set |
+| MR closed without merging | ticket to `todo`, blocked | webhook |
+| merge broke the default branch | ticket reopened, blocked | webhook |
+| deploy failed | ticket blocked, revert proposed | webhook |
+| everything passed | nothing: it is `done` | webhook on ready for review and on merge |
 
 ## Notifications
 
